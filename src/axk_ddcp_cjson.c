@@ -80,8 +80,24 @@ int32_t axk_ddcp_cjson_to_msg(const cJSON *req, axk_ddcp_msg_t *msg)
     result = cJSON_GetObjectItemCaseSensitive(req, "result");
     error = cJSON_GetObjectItemCaseSensitive(req, "error");
 
+    /* 以下校验必须与 axk_ddcp_parse 逐条一致，否则"两种后端可互换"不成立 */
+    {
+        const cJSON *ver = cJSON_GetObjectItemCaseSensitive(req, "jsonrpc");
+
+        if (!cJSON_IsString(ver) || (strcmp(ver->valuestring, "2.0") != 0)) {
+            return AXK_ERROR;
+        }
+    }
+    if ((result != NULL) && (error != NULL)) {
+        return AXK_ERROR;           /* result 与 error 互斥 */
+    }
     if (cJSON_IsNumber(id)) {
+        if ((id->valueint < 0) || (id->valueint > 65535)) {
+            return AXK_ERROR;
+        }
         msg->id = (uint16_t)id->valueint;
+    } else if (id != NULL) {
+        return AXK_ERROR;           /* id 必须是整数（null/字符串/浮点都不接受） */
     }
 
     if (cJSON_IsString(method)) {
@@ -109,6 +125,9 @@ int32_t axk_ddcp_cjson_to_msg(const cJSON *req, axk_ddcp_msg_t *msg)
                 }
             }
             if (cJSON_IsNumber(value)) {
+                if ((value->valueint < -32768) || (value->valueint > 32767)) {
+                    return AXK_ERROR;   /* 越界：核心解析器同样拒绝整行 */
+                }
                 msg->value = (int16_t)value->valueint;
                 msg->has_value = 1U;
             }
@@ -137,6 +156,9 @@ int32_t axk_ddcp_cjson_to_msg(const cJSON *req, axk_ddcp_msg_t *msg)
 
         msg->kind = AXK_DDCP_KIND_RESULT;
         if (cJSON_IsNumber(value)) {
+            if ((value->valueint < -32768) || (value->valueint > 32767)) {
+                return AXK_ERROR;
+            }
             msg->value = (int16_t)value->valueint;
             msg->has_value = 1U;
             msg->value_src = 1U;

@@ -19,6 +19,12 @@ endfunction()
 
 ddcp_config_get(DDCP_USE_CJSON use_cjson)
 ddcp_config_get(DDCP_CJSON_DIR cjson_dir)
+
+# 配置项必须真的读到：正则失配时 CMake 会得到空串，若不拦住就会"静默退回零分配"，
+# 而使用者以为已经开了 cJSON —— 这种静默偏差比构建失败更危险。
+if(NOT use_cjson MATCHES "^(0|1)$")
+    message(FATAL_ERROR "config/ddcp_config.h 里 DDCP_USE_CJSON 必须是 0 或 1（实际读到：'${use_cjson}'）")
+endif()
 message(STATUS "DDCP: DDCP_USE_CJSON=${use_cjson} DDCP_CJSON_DIR=${cjson_dir}")
 
 # 共享库：DDCP 报文层（零依赖，设备与插件共用同一份源码）

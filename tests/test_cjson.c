@@ -132,6 +132,30 @@ int main(void)
         check((m1.has_value == m2.has_value) && (m1.value == m2.value), "参数值应一致");
     }
 
+    /* 6b. 畸形输入：两后端的接受/拒绝必须一致（防止 cJSON 后端静默放宽） */
+    {
+        static const char *const bad[] = {
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"value\":40000}}",                 /* 值越 int16 */
+            "{\"jsonrpc\":\"2.0\",\"id\":70000,\"result\":{\"value\":5}}",                  /* id 越 16 位 */
+            "{\"jsonrpc\":\"1.0\",\"id\":7,\"result\":{\"value\":5}}",                      /* 版本不是 2.0 */
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"value\":5},\"error\":{\"code\":1}}", /* result+error 并存 */
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"3.2\",\"arguments\":{\"value\":40000}}}"
+        };
+        uint32_t i;
+
+        for (i = 0U; i < (uint32_t)(sizeof(bad) / sizeof(bad[0])); i++) {
+            axk_ddcp_msg_t m1;
+            axk_ddcp_msg_t m2;
+            cJSON         *j = cJSON_ParseWithLength(bad[i], strlen(bad[i]));
+            int32_t        r1 = axk_ddcp_parse(bad[i], (uint32_t)strlen(bad[i]), &m1);
+            int32_t        r2 = axk_ddcp_cjson_to_msg(j, &m2);
+
+            check(j != NULL, "畸形用例应能被 cJSON 解析（语义由 DDCP 判）");
+            check((r1 == AXK_ERROR) && (r2 == AXK_ERROR), "两个后端都必须拒绝该畸形报文");
+            cJSON_Delete(j);
+        }
+    }
+
     /* 7. 无 id（通知）：两个后端都不应答 */
     {
         cJSON *notify = cJSON_CreateObject();

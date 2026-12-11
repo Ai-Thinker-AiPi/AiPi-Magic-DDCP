@@ -1,5 +1,16 @@
 # 变更记录
 
+## v1.2.1 — 2026-12-11
+
+风险整改（评审 2026-12-11 实测发现）：
+
+- **cJSON 后端与零分配后端判定不一致（已修）**：`axk_ddcp_cjson_to_msg` 原先不校验
+  `jsonrpc` 版本、`result`/`error` 互斥、`id` 范围与 `value` 是否落在 int16，
+  实测把 `value:40000` 静默截成 `-25536`、接受 `id:70000` 与 `"jsonrpc":"1.0"`。
+  现逐条对齐核心解析器：五类畸形报文两后端都拒绝，`test_cjson` 新增对应断言。
+- **配置失配不再静默（已修）**：CMake 若没能读到 `DDCP_USE_CJSON`（正则失配）原先会
+  静默退回零分配，使用者以为开了 cJSON；现要求取值必须是 0 或 1，否则 `FATAL_ERROR`。
+
 ## v1.2.0 — 2026-12-11
 
 - **配置集中到 `config/ddcp_config.h`**：`DDCP_USE_CJSON` / `DDCP_CJSON_DIR` / `DDCP_CJSON_INCLUDE` /
