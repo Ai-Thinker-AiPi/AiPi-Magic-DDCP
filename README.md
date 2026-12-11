@@ -1,39 +1,74 @@
-# AiPi-Magic-DDCP
+<p align="left">
+  <a href="README.zh.md"><img src="https://img.shields.io/badge/lang-%E4%B8%AD%E6%96%87-d73a4a?style=flat-square" alt="中文"></a>
+</p>
 
-**DDCP = 设备侧 MCP（JSON-RPC 2.0 over UART）。本仓是协议实现与插件参考源码的唯一出处：**
-设备端（AiPi-OS 主机）与插件端（MCU 从机）**共用同一份解析/组装代码**，因此协议能力、
-行为与版本天然同步。
+<p align="center">
+  <img src="https://github.com/Ai-Thinker-AiPi/.github/raw/main/profile/assets/logo-aipi-dark.png" alt="Ai-Thinker AiPi" width="420">
+</p>
+
+<h1 align="center">AiPi-Magic-DDCP</h1>
+
+<p align="center"><em>Device-side MCP over UART — one implementation, both ends</em></p>
+
+---
+
+DDCP is the protocol between the device (AiPi-OS, MCP client) and the plugin (MCU, MCP server): JSON-RPC 2.0, one
+JSON object per line, 115200 8N1, 512 bytes per line. **This repository is the single source of truth** — the message
+layer and the plugin reference implementation live here, so the device and the plugin always run the same code and
+the same version.
+
+The implementation is MIT-licensed and free to reuse in plugin products. AiPi-OS as a whole is proprietary; it
+consumes this repository as a git submodule (`third_party/ddcp`).
+
+## 1. Overview
 
 ```
-   AiPi-OS（设备 / MCP client）               插件（MCU / MCP server）
+   AiPi-OS (device / MCP client)              plugin (MCU / MCP server)
    ┌──────────────────────────┐              ┌──────────────────────────┐
-   │ axk_ddcp_parse / build_* │◀── 同一份 ──▶│ axk_ddcp_plugin_*        │
-   │ 传输层（在 AiPi-OS 内）   │   UART 115200│ 能力表 + 业务实现        │
-   └──────────────────────────┘  8N1，一行一条└──────────────────────────┘
+   │ axk_ddcp_parse / build_* │◀── same  ──▶ │ axk_ddcp_plugin_*        │
+   │ transport (inside AiPi-OS)│  UART link  │ capability table + logic │
+   └──────────────────────────┘              └──────────────────────────┘
 ```
 
-## 仓库结构
+Both ends use `include/axk/comm/axk_ddcp.h`: the device parses responses and builds requests, the plugin parses
+requests and builds responses. A change on one side cannot silently drift from the other — the round-trip test in
+`tests/test_plugin.c` fails when they diverge.
 
-| 路径 | 内容 | 谁用 |
+## 2. Architecture
+
+| Layer | Where | Depends on |
 |---|---|---|
-| `include/axk/comm/axk_ddcp.h`、`src/axk_ddcp.c` | 报文层：分帧、解析、组装（零依赖、零 malloc） | 设备 + 插件 |
-| `include/axk/comm/axk_ddcp_plugin.h`、`src/axk_ddcp_plugin.c` | **插件参考实现**：MCP server 分派（零依赖、无线程） | 插件 |
-| `plugin/example_light/` | 示例插件：2 条能力，PC 上 stdio 回环 | 插件 |
-| `docs/ddcp-mcp.md` | 协议规范（帧、方法、字段、错误码、内存） | 双方 |
-| `docs/ddcp-plugin-guide.md` | 插件端实现规范（交给第三方插件团队） | 插件 |
-| `tools/plugin_sim.py` | PC 侧从机模拟器（联调用，带故障注入） | 验证 |
-| `tests/` | 主机侧用例：`test_ddcp`（报文层）+ `test_plugin`（两端回环） | CI |
+| Message layer — framing, parsing, building | `src/axk_ddcp.c` (this repo) | libc only, no allocation |
+| Plugin reference — MCP server dispatch | `src/axk_ddcp_plugin.c` (this repo) | message layer only |
+| Transport — in-flight slot, timeout retry, handshake | AiPi-OS `src/components/comm/transport/` | AiPi-OS OSAL |
 
-> 设备侧的**传输层**（在途请求、超时重发、握手、能力分派桥接）依赖 AiPi-OS 的 OSAL，
-> 留在 AiPi-OS 仓库（`src/components/comm/transport/`），不在本仓。
+The transport is device-side runtime glue and stays in AiPi-OS; the protocol itself (what a frame is, what a method
+means) is defined here and nowhere else.
 
-## 快速开始
+## 3. File structure
+
+```
+include/axk/comm/axk_ddcp.h          message layer API (framing / parse / build)
+include/axk/comm/axk_ddcp_plugin.h   plugin reference API
+src/axk_ddcp.c                       message layer implementation
+src/axk_ddcp_plugin.c                plugin reference implementation
+plugin/example_light/main.c          two-capability example plugin (stdio loopback)
+docs/ddcp-mcp.md                     protocol specification
+docs/ddcp-plugin-guide.md            plugin implementation guide (for third-party teams)
+tools/plugin_sim.py                  PC-side plugin simulator (fault injection included)
+tests/test_ddcp.c                    message-layer regression
+tests/test_plugin.c                  device parser ↔ plugin implementation round trip
+```
+
+## 4. Development
 
 ```bash
-cmake -S . -B build && cmake --build build -j8 && ctest --test-dir build --output-on-failure
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
-示例插件（手敲一行请求看应答）：
+Run the example plugin by hand:
 
 ```bash
 printf '%s\n' \
@@ -43,27 +78,27 @@ printf '%s\n' \
   | ./build/ddcp_example_light
 ```
 
-## 移植到 MCU
+## 5. Porting to MCU
 
-只需要替换两个函数（见 `plugin/example_light/main.c`）：
+Replace two functions (see `plugin/example_light/main.c`):
 
-| 函数 | 职责 |
+| Function | Responsibility |
 |---|---|
-| `port_read()` | 从 UART 环形缓冲取字节；没有数据返回 0 |
-| `port_write()` | 把整行写进 UART 并补 `\n` |
+| `port_read()` | take bytes from the UART ring buffer; return 0 when empty |
+| `port_write()` | write one line to the UART and append `\n` |
 
-约束（与 `docs/ddcp-plugin-guide.md` 一致）：单行 ≤512 B、`\n` 分帧、`id` 原样回显、
-通知不回应答、事件 ≤10 Hz、100 ms 内应答且动作幂等。
+Hard constraints (see `docs/ddcp-plugin-guide.md`): one line ≤512 B, `\n` framing, echo `id` verbatim, no reply to
+notifications, events ≤10 Hz, answer within 100 ms, and make actions idempotent (the device retries once on timeout).
 
-## 版本与同步
+## 6. Versioning and compatibility
 
-| 项 | 规则 |
+| Item | Rule |
 |---|---|
-| 版本号 | 语义化：`MAJOR.MINOR.PATCH`；`MINOR` 增加能力（新方法/新字段，向后兼容），`MAJOR` 破坏兼容 |
-| 设备侧 | AiPi-OS 以 git submodule 固定到本仓 tag；升版本 = 改子模块指针 |
-| 插件侧 | 直接把 `include/` + `src/` 拷进工程，或同样用 submodule；**必须与设备侧同一 tag** |
-| 兼容性判据 | 两端 `test_plugin` 回环通过即视为同版本可用（该项在 CI 里跑） |
+| Version | semantic `MAJOR.MINOR.PATCH`; `MINOR` adds capabilities, `MAJOR` breaks compatibility |
+| Device side | AiPi-OS pins this repository as a submodule at a tag; upgrading means moving the pointer |
+| Plugin side | copy `include/` + `src/` into the project, or use the same submodule; **must match the device tag** |
+| Compatibility gate | `test_plugin` passing means the two ends are protocol-compatible at that version |
 
-## 许可
+## 7. License
 
-MIT，见 [LICENSE](LICENSE)。
+MIT, see [LICENSE](LICENSE).
