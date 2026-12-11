@@ -109,6 +109,19 @@ int main(void)
         check(axk_ddcp_plugin_init(&s_plugin, s_caps, 0U, capture_write, NULL, NULL, NULL) == AXK_ERROR, "条数为 0 应失败");
         check(axk_ddcp_plugin_init(&s_plugin, s_caps, 2U, NULL, NULL, NULL, NULL) == AXK_ERROR, "write 为空应失败");
         check(axk_ddcp_plugin_init(&s_plugin, s_caps, 3U, capture_write, NULL, "ut", "1") == AXK_OK, "正常初始化应成功");
+        {
+            /* 别名含控制字符 / 超长 / 为空：一律拒绝，避免两个后端转义口径不同 */
+            static const axk_ddcp_plugin_cap_t bad_ctrl[] = { { 3U, 1U, "a\x01b", NULL } };
+            static const axk_ddcp_plugin_cap_t bad_long[] = { { 3U, 1U, "aaaaaaaaaaaaaaaaaaaaaaaa", NULL } };
+            static const axk_ddcp_plugin_cap_t bad_null[] = { { 3U, 1U, NULL, NULL } };
+
+            check(axk_ddcp_plugin_init(&s_plugin, bad_ctrl, 1U, capture_write, NULL, NULL, NULL) == AXK_ERROR,
+                  "别名含控制字符应被拒绝");
+            check(axk_ddcp_plugin_init(&s_plugin, bad_long, 1U, capture_write, NULL, NULL, NULL) == AXK_ERROR,
+                  "别名超长应被拒绝");
+            check(axk_ddcp_plugin_init(&s_plugin, bad_null, 1U, capture_write, NULL, NULL, NULL) == AXK_ERROR,
+                  "别名为空应被拒绝");
+        }
     }
 
     /* 2. initialize：应答可被设备侧解析，id 一致 */

@@ -284,6 +284,29 @@ int32_t axk_ddcp_plugin_init(axk_ddcp_plugin_t *p, const axk_ddcp_plugin_cap_t *
     if ((cap_cnt == 0U) || (cap_cnt > (uint32_t)AXK_DDCP_PLUGIN_CAP_MAX)) {
         return AXK_ERROR;
     }
+    /* 别名必须可打印：零分配后端把控制字符替换成空格、cJSON 输出 \u00XX，
+     * 两者字节不同。这里直接拒绝，把"已知差异"挡在入口，而不是留给协议去解释。 */
+    {
+        uint32_t i;
+
+        for (i = 0U; i < cap_cnt; i++) {
+            const char *alias = caps[i].alias;
+            uint32_t    n = 0U;
+
+            if (alias == NULL) {
+                return AXK_ERROR;
+            }
+            while ((alias[n] != '\0') && (n < (uint32_t)AXK_CAP_NAME_LEN)) {
+                if (((uint8_t)alias[n] < 0x20U) || ((uint8_t)alias[n] == 0x7FU)) {
+                    return AXK_ERROR;
+                }
+                n++;
+            }
+            if (n >= (uint32_t)AXK_CAP_NAME_LEN) {
+                return AXK_ERROR;       /* 别名超长：设备侧会按 23 字节截断，这里直接拒绝 */
+            }
+        }
+    }
 
     (void)memset(p, 0, sizeof(*p));
     p->caps = caps;

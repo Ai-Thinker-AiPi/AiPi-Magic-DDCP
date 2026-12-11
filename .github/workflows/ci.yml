@@ -15,3 +15,21 @@ jobs:
         run: cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  cjson:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取 cJSON 1.7（不 vendored 进本仓）
+        run: git clone --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git "$RUNNER_TEMP/cjson"
+      - name: 打开 cJSON 后端（改 config 一处）
+        run: |
+          sed -i 's/^#define DDCP_USE_CJSON.*/#define DDCP_USE_CJSON          1/' config/ddcp_config.h
+          sed -i "s|^#define DDCP_CJSON_DIR.*|#define DDCP_CJSON_DIR          \"$RUNNER_TEMP/cjson\"|" config/ddcp_config.h
+          grep -E '^#define DDCP_(USE_CJSON|CJSON_DIR)' config/ddcp_config.h
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
