@@ -215,8 +215,15 @@ static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
     for (i = 0U; i < p->cap_cnt; i++) {
         if ((p->caps[i].plugin_id == req->msg.plugin_id) && (p->caps[i].cap_id == req->msg.cap_id)) {
             if (p->caps[i].exec != NULL) {
-                if (p->caps[i].exec(req->msg.value, &out) != AXK_OK) {
-                    axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_INTERNAL, "exec failed");
+                int32_t rc = p->caps[i].exec(req->msg.value, &out);
+
+                if (rc != AXK_OK) {
+                    /* 业务可以返回服务端错误码（-32001..-32099）表达"合法但不能做"；
+                     * 其它一律归为协议层内部错误，避免把业务拒绝说成实现故障。 */
+                    int32_t code = axk_ddcp_error_is_app(rc) ? rc : AXK_DDCP_E_INTERNAL;
+
+                    axk_ddcp_plugin_reply_error(p, req, code,
+                                                (code == AXK_DDCP_E_INTERNAL) ? "exec failed" : "rejected");
                     return;
                 }
             } else {

@@ -1948,3 +1948,15 @@ int32_t axk_ddcp_build_initialize_result(char *out, uint32_t cap, uint16_t id, c
     *out_len = pos;
     return AXK_OK;
 }
+
+
+/**
+ * @brief 判断错误码是否落在服务端错误区间
+ *
+ * @param[in] code 错误码
+ * @return    int  1 表示业务/服务端错误；0 表示协议层错误或成功
+ */
+int axk_ddcp_error_is_app(int32_t code)
+{
+    return ((code <= AXK_DDCP_E_APP_BASE) && (code > (AXK_DDCP_E_APP_BASE - 100))) ? 1 : 0;
+}

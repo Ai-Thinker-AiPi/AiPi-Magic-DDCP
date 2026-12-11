@@ -69,11 +69,28 @@ static int32_t cap_fail(int16_t in, int16_t *out)
     return AXK_ERROR;
 }
 
+/** @brief 能力桩：返回服务端错误码（合法但不能做） */
+static int32_t cap_range(int16_t in, int16_t *out)
+{
+    (void)out;
+    return (in > 100) ? AXK_DDCP_E_APP_RANGE : AXK_OK;
+}
+
+/** @brief 能力桩：返回与业务无关的负值 → 应被归一成 -32603 */
+static int32_t cap_weird(int16_t in, int16_t *out)
+{
+    (void)in;
+    (void)out;
+    return -7;
+}
+
 /** @brief 能力表 */
 static const axk_ddcp_plugin_cap_t s_caps[] = {
     { 3U, 1U, "light.on", cap_inc },
     { 3U, 2U, "no\"quote", cap_inc },
     { 3U, 3U, "bad.exec", cap_fail },
+    { 3U, 4U, "range", cap_range },
+    { 3U, 5U, "weird", cap_weird },
 };
 
 static axk_ddcp_plugin_t s_plugin;
@@ -108,7 +125,7 @@ int main(void)
         check(axk_ddcp_plugin_init(&s_plugin, NULL, 1U, capture_write, NULL, NULL, NULL) == AXK_ERROR, "caps 为空应失败");
         check(axk_ddcp_plugin_init(&s_plugin, s_caps, 0U, capture_write, NULL, NULL, NULL) == AXK_ERROR, "条数为 0 应失败");
         check(axk_ddcp_plugin_init(&s_plugin, s_caps, 2U, NULL, NULL, NULL, NULL) == AXK_ERROR, "write 为空应失败");
-        check(axk_ddcp_plugin_init(&s_plugin, s_caps, 3U, capture_write, NULL, "ut", "1") == AXK_OK, "正常初始化应成功");
+        check(axk_ddcp_plugin_init(&s_plugin, s_caps, 5U, capture_write, NULL, "ut", "1") == AXK_OK, "正常初始化应成功");
         {
             /* 别名含控制字符 / 超长 / 为空：一律拒绝，避免两个后端转义口径不同 */
             static const axk_ddcp_plugin_cap_t bad_ctrl[] = { { 3U, 1U, "a\x01b", NULL } };
@@ -162,7 +179,7 @@ int main(void)
         check(s_out_cnt == 1U, "tools/list 应回一条");
         check(axk_ddcp_parse_tools_ex(s_out[0], (uint32_t)strlen(s_out[0]), tools, AXK_DDCP_TOOLS_MAX,
                                       &cnt, &bad, &ovf) == AXK_OK, "应答应可被工具解析器读回");
-        check(cnt == 3U, "应提取 3 条工具（引号已转义）");
+        check(cnt == 5U, "应提取 5 条工具（引号已转义）");
         check(strcmp(tools[0].name, "light.on") == 0, "首条别名应为 light.on");
         check((tools[1].plugin_id == 3U) && (tools[1].cap_id == 2U), "次条主键应为 3.2");
     }
@@ -207,6 +224,36 @@ int main(void)
         check(s_out_cnt == 1U, "应回一条错误");
         check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
         check((msg.kind == AXK_DDCP_KIND_ERROR) && (msg.error_code == AXK_DDCP_E_INTERNAL), "应回 -32603");
+    }
+
+    /* 7b. 业务错误码透传：-32002 原样回，其它负值归一成 -32603 */
+    {
+        char     line[600];
+        uint32_t len = 0U;
+        axk_ddcp_msg_t msg;
+
+        reset_capture();
+        check(axk_ddcp_build_call(line, (uint32_t)sizeof(line), 20U, 3U, 4U, 500, &len) == AXK_OK, "造越界调用");
+        send_line(line);
+        check(s_out_cnt == 1U, "越界调用应回一条");
+        check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
+        check((msg.kind == AXK_DDCP_KIND_ERROR) && (msg.error_code == AXK_DDCP_E_APP_RANGE),
+              "业务错误码应原样透传（-32002）");
+
+        reset_capture();
+        check(axk_ddcp_build_call(line, (uint32_t)sizeof(line), 21U, 3U, 5U, 1, &len) == AXK_OK, "造怪返回值调用");
+        send_line(line);
+        check(s_out_cnt == 1U, "怪返回值应回一条");
+        check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
+        check(msg.error_code == AXK_DDCP_E_INTERNAL, "非服务端错误码应归一到 -32603");
+    }
+
+    /* 7c. is_app 判定 */
+    {
+        check(axk_ddcp_error_is_app(AXK_DDCP_E_APP_RANGE) == 1, "-32002 属于服务端错误区间");
+        check(axk_ddcp_error_is_app(AXK_DDCP_E_APP_FAULT) == 1, "-32005 属于服务端错误区间");
+        check(axk_ddcp_error_is_app(AXK_DDCP_E_INTERNAL) == 0, "-32603 不属于服务端错误区间");
+        check(axk_ddcp_error_is_app(AXK_OK) == 0, "0 不属于服务端错误区间");
     }
 
     /* 8. ping / 未知方法 */
@@ -264,7 +311,7 @@ int main(void)
     }
 
     if (s_fail == 0) {
-        (void)printf("[PASS] plugin: 11 组用例全部通过（与设备侧解析器回环）\n");
+        (void)printf("[PASS] plugin: 13 组用例全部通过（与设备侧解析器回环）\n");
         return 0;
     }
     (void)printf("[FAIL] plugin: %d 处断言失败\n", s_fail);

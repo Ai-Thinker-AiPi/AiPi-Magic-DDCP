@@ -30,7 +30,15 @@ typedef struct axk_ddcp_plugin_cap {
     uint8_t  plugin_id;                     /**< 插件编号（工具名前缀） */
     uint8_t  cap_id;                        /**< 能力编号（工具名后缀） */
     const char *alias;                      /**< 别名（≤23 字节，进设备注册表） */
-    int32_t (*exec)(int16_t in, int16_t *out); /**< 业务实现；为空表示原样回显 */
+    /**
+     * @brief 业务实现
+     * @param[in]  in  入参（int16）
+     * @param[out] out 出参，不可为空
+     * @return     0 表示成功；负值表示失败。返回服务端错误码（如 AXK_DDCP_E_APP_RANGE /
+     *             AXK_DDCP_E_APP_BUSY）会原样回给设备，设备据此区分"重试有救"与"别重试"；
+     *             其它负值统一按 -32603 上报。为空指针表示"原样回显"，用于通路自测。
+     */
+    int32_t (*exec)(int16_t in, int16_t *out);
 } axk_ddcp_plugin_cap_t;
 
 /**

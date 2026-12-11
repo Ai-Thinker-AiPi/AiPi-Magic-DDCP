@@ -110,8 +110,32 @@
 /** @brief JSON-RPC 错误码：参数非法 */
 #define AXK_DDCP_E_PARAMS       (-32602)
 
-/** @brief JSON-RPC 错误码：内部错误 */
+/** @brief JSON-RPC 错误码：内部错误（协议层实现出错，**不是业务失败**） */
 #define AXK_DDCP_E_INTERNAL     (-32603)
+
+/* 服务端错误区间 -32000..-32099：**能力执行层面**的拒绝，与协议层错误区分开。
+ * 协议要求这一段留给实现，插件用它表达"我理解你的请求，但这次业务上不能做"。 */
+/** @brief 服务端错误区间下界 */
+#define AXK_DDCP_E_APP_BASE         (-32000)
+/** @brief 业务拒绝（能力存在，业务规则不允许这次输入） */
+#define AXK_DDCP_E_APP_REJECTED     (-32001)
+/** @brief 输入超出该能力的有效区间（与 -32602"报文非法"不同：这里报文合法、值不合法） */
+#define AXK_DDCP_E_APP_RANGE        (-32002)
+/** @brief 插件暂时忙，可稍后重试 */
+#define AXK_DDCP_E_APP_BUSY         (-32003)
+/** @brief 该能力不支持此操作 */
+#define AXK_DDCP_E_APP_UNSUPPORTED  (-32004)
+/** @brief 插件内部故障（区别于协议层的 -32603） */
+#define AXK_DDCP_E_APP_FAULT        (-32005)
+
+/**
+ * @brief 判断错误码是否落在服务端错误区间（-32000..-32099）
+ *
+ * @param[in] code 错误码
+ * @return    int  1 表示是业务/服务端错误；0 表示协议层错误或成功
+ * @note 设备侧据此区分"重试可能有救"（BUSY）与"报文本身有问题"（-32602）。
+ */
+int axk_ddcp_error_is_app(int32_t code);
 
 /**
  * @brief 报文种类
