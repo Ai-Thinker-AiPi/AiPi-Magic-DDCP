@@ -22,6 +22,9 @@ consumes this repository as a git submodule (`third_party/ddcp`).
 
 ## 1. Overview
 
+> **Write a plugin in 15 minutes**: [docs/plugin-quickstart.md](docs/plugin-quickstart.md) — copy two files, write two port functions, see the first `tools/call` answer.
+> Deeper reference: [docs/ddcp-plugin-guide.md](docs/ddcp-plugin-guide.md); protocol: [docs/ddcp-mcp.md](docs/ddcp-mcp.md).
+
 ```
    AiPi-OS (device / MCP client)              plugin (MCU / MCP server)
    ┌──────────────────────────┐              ┌──────────────────────────┐

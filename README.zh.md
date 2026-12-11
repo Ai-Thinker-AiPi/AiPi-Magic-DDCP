@@ -20,6 +20,9 @@ DDCP 是设备（AiPi-OS，MCP client）与插件（MCU，MCP server）之间的
 
 ## 一、概述
 
+> **Write a plugin in 15 minutes**: [docs/plugin-quickstart.md](docs/plugin-quickstart.md) — copy two files, write two port functions, see the first `tools/call` answer.
+> Deeper reference: [docs/ddcp-plugin-guide.md](docs/ddcp-plugin-guide.md); protocol: [docs/ddcp-mcp.md](docs/ddcp-mcp.md).
+
 ```
    AiPi-OS（设备 / MCP client）                插件（MCU / MCP server）
    ┌──────────────────────────┐              ┌──────────────────────────┐

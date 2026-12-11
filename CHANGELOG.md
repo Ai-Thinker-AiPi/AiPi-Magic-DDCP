@@ -1,5 +1,12 @@
 # 变更记录
 
+## v1.5.1 — 2026-12-11
+
+- 新增 `docs/plugin-quickstart.md`：15 分钟跑通第一条 `tools/call`（拷文件 → 两个端口函数 →
+  能力表 → 主循环 → PC 验证 → 上板四要点 → 交板自测清单）。
+- `docs/ddcp-plugin-guide.md` 定位为参考手册，顶部指向 quickstart。
+- 新增 `docs/contributing.md`：分支、tag 不可变、双后端等价、协议变更 9 条清单。
+
 ## v1.5.0 — 2026-12-11
 
 修掉两个已上报的 issue：
