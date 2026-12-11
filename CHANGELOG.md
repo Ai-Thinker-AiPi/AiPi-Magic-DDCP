@@ -1,5 +1,15 @@
 # 变更记录
 
+## v1.2.0 — 2026-12-11
+
+- **配置集中到 `config/ddcp_config.h`**：`DDCP_USE_CJSON` / `DDCP_CJSON_DIR` / `DDCP_CJSON_INCLUDE` /
+  `DDCP_CJSON_NESTING_LIMIT` 四个宏是唯一配置入口；CMake 直接读该文件（不再用 -D 传参），
+  避免"配置文件与构建参数各说一套"。
+- 插件参考实现改为按配置切后端：同一份分派逻辑，`DDCP_USE_CJSON=1` 时用 cJSON 解析与组装。
+- CMake 在 `DDCP_USE_CJSON=1` 但目录为空/没有 `cJSON.h` 时**直接报错**，不静默退回。
+- 删除重复的 `plugin/example_cjson`（示例插件已随配置自动切后端）。
+- 两种配置均验证：默认 2/2 用例通过；指向 AiPi-MagicV1 自带 cJSON 时 3/3 通过（含逐字节等价性）。
+
 ## v1.1.0 — 2026-12-11
 
 - **新增 cJSON 可选后端**：`axk_ddcp_cjson_*`（把 cJSON 树转成 DDCP 消息结构 + 用 cJSON 组装应答，

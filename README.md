@@ -78,31 +78,31 @@ printf '%s\n' \
   | ./build/ddcp_example_light
 ```
 
-### Optional cJSON backend
+### JSON backend: one config file
 
-The default backend parses and builds without any heap: worst-case stack 672 B, no allocation, no way to fail on
-out-of-memory. If your plugin project **already** ships cJSON (for example AiPi-MagicV1's
-`os/components/utils/cjson`), you can reuse it instead of pulling in a second JSON implementation:
+JSON backend and cJSON location are defined in **one place**: [`config/ddcp_config.h`](config/ddcp_config.h).
+Sources and CMake both read it, so there is no way for the build and the code to disagree.
 
-```bash
-cmake -S . -B build -DDDCP_CJSON_DIR=/path/to/existing/cjson
+```c
+/* config/ddcp_config.h */
+#define DDCP_USE_CJSON     1                                              /* 1 = use your cJSON */
+#define DDCP_CJSON_DIR     "../../AiPi-MagicV1-RTOS/os/components/utils/cjson"
+#define DDCP_CJSON_INCLUDE "cJSON.h"
 ```
 
-This builds `ddcp_cjson` (adapter + your cJSON) and `ddcp_example_cjson`, and adds the equivalence test
-`test_cjson`, which requires the two backends to produce **byte-identical** output for result / error / pong /
-tools / initialize. Do not copy cJSON into this repository — point the option at the copy you already have.
+| Value | Behaviour |
+|---|---|
+| `DDCP_USE_CJSON 0` (default) | zero-allocation backend: no heap, 672 B worst-case stack |
+| `DDCP_USE_CJSON 1` | the plugin reference parses and builds with the cJSON you already ship |
 
-Trade-off (measured on this protocol, 512 B line limit):
+Point `DDCP_CJSON_DIR` at the copy you already have (relative to `config/` or absolute) — **do not copy cJSON
+into this repository**. CMake fails with a clear message if the directory has no `cJSON.h`.
 
-| | Zero-alloc backend (default) | cJSON backend |
-|---|---|---|
-| Heap | none | ~40 B per node on RV32; a `tools/call` is ~8 nodes |
-| Stack | 672 B worst case | cJSON recursion, capped by `CJSON_NESTING_LIMIT` |
-| Failure mode | deterministic | allocation failure must be handled |
-| Host/plugin memory profile | identical | depends on cJSON hooks |
+Both backends produce **byte-identical** output; `tests/test_cjson.c` enforces that for result / error / pong /
+tools / initialize, so a cJSON plugin and a zero-allocation device can talk to each other.
 
-If you use the cJSON backend on MCU, hand cJSON a static pool via `cJSON_InitHooks()` and lower
-`CJSON_NESTING_LIMIT` to 6 (the device side enforces the same depth limit).
+MCU notes for the cJSON backend: hand cJSON a static pool via `cJSON_InitHooks()` and keep
+`CJSON_NESTING_LIMIT` at 6 (`DDCP_CJSON_NESTING_LIMIT` in the config documents the value).
 
 ## 5. Porting to MCU
 

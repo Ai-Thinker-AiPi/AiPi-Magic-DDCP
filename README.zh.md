@@ -74,30 +74,31 @@ printf '%s\n' \
   | ./build/ddcp_example_light
 ```
 
-### cJSON 可选后端
+### JSON 后端：一个配置文件说了算
 
-默认后端零堆分配：最坏栈 672 B，不依赖 malloc，不存在"内存不足导致解析失败"这种失败模式。如果插件工程**已经**
-带 cJSON（例如 AiPi-MagicV1 的 `os/components/utils/cjson`），可以直接复用它，不必再引入第二套 JSON：
+用哪个 JSON 后端、cJSON 从哪来，只写在 **一处**：[`config/ddcp_config.h`](config/ddcp_config.h)。
+源码和 CMake 都读它，避免"代码一套、构建另一套"。
 
-```bash
-cmake -S . -B build -DDDCP_CJSON_DIR=<已有 cJSON 目录>
+```c
+/* config/ddcp_config.h */
+#define DDCP_USE_CJSON     1                                              /* 1 = 用你已有的 cJSON */
+#define DDCP_CJSON_DIR     "../../AiPi-MagicV1-RTOS/os/components/utils/cjson"
+#define DDCP_CJSON_INCLUDE "cJSON.h"
 ```
 
-会构建 `ddcp_cjson`（适配层 + 你的 cJSON）与 `ddcp_example_cjson`，并加入一致性用例 `test_cjson`：
-result / error / pong / tools / initialize 五种应答必须**逐字节相同**。不要把 cJSON 复制进本仓 ——
-用选项指向已有那份即可。
+| 取值 | 行为 |
+|---|---|
+| `DDCP_USE_CJSON 0`（默认） | 零分配后端：不用堆，最坏栈 672 B |
+| `DDCP_USE_CJSON 1` | 插件参考实现用你工程里已有的 cJSON 解析与组装 |
 
-代价（按本协议实测，512 B 行上限）：
+`DDCP_CJSON_DIR` 指向已有那份（相对 `config/` 或绝对路径都行）——**不要把 cJSON 复制进本仓**。
+目录里没有 `cJSON.h` 时 CMake 会直接报错，不会静默退回。
 
-| | 零分配后端（默认） | cJSON 后端 |
-|---|---|---|
-| 堆 | 无 | RV32 每节点约 40 B，一条 tools/call 约 8 个节点 |
-| 栈 | 最坏 672 B | cJSON 递归，靠 `CJSON_NESTING_LIMIT` 兜底 |
-| 失败模式 | 确定 | 需处理分配失败 |
-| 设备/插件内存画像 | 一致 | 取决于 cJSON 的 hooks |
+两种后端产出的字节**完全一致**：`tests/test_cjson.c` 对 result / error / pong / tools / initialize
+逐一比对，所以"插件用 cJSON、设备用零分配"可以互通。
 
-MCU 上使用 cJSON 后端时，用 `cJSON_InitHooks()` 挂静态池，并把 `CJSON_NESTING_LIMIT` 降到 6
-（与设备侧的深度上限一致）。
+MCU 上用 cJSON 时：`cJSON_InitHooks()` 挂静态池，`CJSON_NESTING_LIMIT` 保持 6
+（配置里的 `DDCP_CJSON_NESTING_LIMIT` 就是给这个用的）。
 
 ## 五、移植到 MCU
 

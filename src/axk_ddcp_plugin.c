@@ -1,24 +1,44 @@
 /**
  * @file    axk_ddcp_plugin.c
- * @brief   DDCP 插件参考实现：按 MCP 方法分派并就地应答
+ * @brief   DDCP 插件参考实现：MCP server 分派（JSON 后端由 config/ddcp_config.h 决定）
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-11
  *
- * 口径：
- *   - 只用 `axk_ddcp.h` 的解析与组装，不手写 JSON（保证与设备侧同版本同语义）；
- *   - 零动态分配、零 RTOS 依赖，可直接放进 MCU 的接收任务；
- *   - 未知方法回 -32601，参数错误回 -32602，业务失败回 result.isError。
+ * 分派逻辑只有一份；"谁来解析/组装"由 `DDCP_USE_CJSON` 切换：
+ *   - 0（默认）：零分配后端 `axk_ddcp_parse` / `axk_ddcp_build_*`；
+ *   - 1：cJSON 后端 `axk_ddcp_cjson_*`（复用工程里已有的 cJSON，见 config/ddcp_config.h）。
+ * 两种后端产出的字节完全一致（`tests/test_cjson.c` 逐字节比对）。
  */
 #include <stddef.h>
 #include <string.h>
 
+#include "ddcp_config.h"
 #include "axk/comm/axk_ddcp_plugin.h"
+
+#if defined(DDCP_USE_CJSON) && (DDCP_USE_CJSON != 0)
+#include "cJSON.h"
+
+#include "axk/comm/axk_ddcp_cjson.h"
+#define AXK_DDCP_PLUGIN_HAVE_CJSON 1
+#else
+#define AXK_DDCP_PLUGIN_HAVE_CJSON 0
+#endif
 
 /** @brief 一行的应答缓冲（与设备侧 AXK_DDCP_LINE_MAX 同口径） */
 #define AXK_DDCP_PLUGIN_LINE    (AXK_DDCP_LINE_MAX + 1U)
 
 /**
- * @brief 发送一行（回调只收正文，换行仍由底层串口负责）
+ * @brief 一次请求的上下文：解析结果 + （可选）cJSON 树
+ */
+typedef struct axk_ddcp_req {
+    axk_ddcp_msg_t msg;                     /**< 统一消息结构 */
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    cJSON         *json;                    /**< cJSON 后端才有的解析树 */
+#endif
+} axk_ddcp_req_t;
+
+/**
+ * @brief 发送一行（回调只收正文，换行由底层串口负责）
  *
  * @param[in,out] p   实例，不可为空
  * @param[in]     len 字节数
@@ -32,12 +52,150 @@ static int32_t axk_ddcp_plugin_flush(axk_ddcp_plugin_t *p, uint32_t len)
 }
 
 /**
- * @brief 应答一条错误
+ * @brief 解析当前成行报文
+ *
+ * @param[in,out] p   实例
+ * @param[out]    req 请求上下文，不可为空
+ * @return        int32_t 1 = 解析成功；0 = 坏行（已计错误）
  */
-static void axk_ddcp_plugin_reply_error(axk_ddcp_plugin_t *p, uint16_t id, int32_t code, const char *msg)
+static int32_t axk_ddcp_plugin_req_load(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
 {
-    if ((axk_ddcp_build_error(p->framer.line, AXK_DDCP_PLUGIN_LINE, id, code, msg, &p->framer.len) != AXK_OK) ||
-        (axk_ddcp_plugin_flush(p, p->framer.len) != AXK_OK)) {
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    req->json = cJSON_ParseWithLength(p->framer.line, (size_t)p->framer.len);
+    if ((req->json == NULL) || (axk_ddcp_cjson_to_msg(req->json, &req->msg) != AXK_OK)) {
+        if (req->json != NULL) {
+            cJSON_Delete(req->json);
+            req->json = NULL;
+        }
+        return 0;
+    }
+    return 1;
+#else
+    (void)req;
+    return (axk_ddcp_parse(p->framer.line, p->framer.len, &req->msg) == AXK_OK) ? 1 : 0;
+#endif
+}
+
+/**
+ * @brief 释放一次请求的上下文
+ */
+static void axk_ddcp_plugin_req_free(axk_ddcp_req_t *req)
+{
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    if (req->json != NULL) {
+        cJSON_Delete(req->json);
+        req->json = NULL;
+    }
+#else
+    (void)req;
+#endif
+}
+
+/**
+ * @brief 应答成功
+ */
+static void axk_ddcp_plugin_reply_result(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req, int16_t value)
+{
+    uint32_t len = 0U;
+    int32_t  rc;
+
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    rc = axk_ddcp_cjson_result(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json, value, &len);
+#else
+    rc = axk_ddcp_build_result_value(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id, value, &len);
+#endif
+    if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
+        p->errors++;
+    }
+}
+
+/**
+ * @brief 应答错误
+ */
+static void axk_ddcp_plugin_reply_error(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req, int32_t code,
+                                        const char *message)
+{
+    uint32_t len = 0U;
+    int32_t  rc;
+
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    rc = axk_ddcp_cjson_error(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json, code, message, &len);
+#else
+    rc = axk_ddcp_build_error(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id, code, message, &len);
+#endif
+    if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
+        p->errors++;
+    }
+}
+
+/**
+ * @brief 应答 tools/list
+ */
+static void axk_ddcp_plugin_reply_tools(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
+{
+    axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+    uint32_t        n = (p->cap_cnt < (uint32_t)AXK_DDCP_TOOLS_MAX) ? p->cap_cnt : (uint32_t)AXK_DDCP_TOOLS_MAX;
+    uint32_t        i;
+    uint32_t        len = 0U;
+    int32_t         rc;
+
+    for (i = 0U; i < n; i++) {
+        tools[i].plugin_id = p->caps[i].plugin_id;
+        tools[i].cap_id = p->caps[i].cap_id;
+        (void)memset(tools[i].name, 0, sizeof(tools[i].name));
+        if (p->caps[i].alias != NULL) {
+            (void)strncpy(tools[i].name, p->caps[i].alias, sizeof(tools[i].name) - 1U);
+        }
+    }
+    if (n == 0U) {
+        axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_INTERNAL, "no caps");
+        return;
+    }
+
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    rc = axk_ddcp_cjson_tools(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json, tools, n, &len);
+#else
+    rc = axk_ddcp_build_tools(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id, tools, n, &len);
+#endif
+    if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
+        p->errors++;
+    }
+}
+
+/**
+ * @brief 应答 initialize
+ */
+static void axk_ddcp_plugin_reply_initialize(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
+{
+    uint32_t len = 0U;
+    int32_t  rc;
+
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    rc = axk_ddcp_cjson_initialize_result(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json, p->server_name,
+                                          p->server_ver, &len);
+#else
+    rc = axk_ddcp_build_initialize_result(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id, p->server_name,
+                                          p->server_ver, &len);
+#endif
+    if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
+        p->errors++;
+    }
+}
+
+/**
+ * @brief 应答 ping
+ */
+static void axk_ddcp_plugin_reply_pong(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
+{
+    uint32_t len = 0U;
+    int32_t  rc;
+
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+    rc = axk_ddcp_cjson_pong(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json, &len);
+#else
+    rc = axk_ddcp_build_pong(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id, &len);
+#endif
+    if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
         p->errors++;
     }
 }
@@ -45,30 +203,30 @@ static void axk_ddcp_plugin_reply_error(axk_ddcp_plugin_t *p, uint16_t id, int32
 /**
  * @brief 处理 tools/call
  */
-static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, const axk_ddcp_msg_t *msg)
+static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
 {
     uint32_t i;
     int16_t  out = 0;
 
+    if (req->msg.has_tool == 0U) {
+        axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_PARAMS, "bad params");
+        return;
+    }
     for (i = 0U; i < p->cap_cnt; i++) {
-        if ((p->caps[i].plugin_id == msg->plugin_id) && (p->caps[i].cap_id == msg->cap_id)) {
+        if ((p->caps[i].plugin_id == req->msg.plugin_id) && (p->caps[i].cap_id == req->msg.cap_id)) {
             if (p->caps[i].exec != NULL) {
-                if (p->caps[i].exec(msg->value, &out) != AXK_OK) {
-                    axk_ddcp_plugin_reply_error(p, msg->id, AXK_DDCP_E_INTERNAL, "exec failed");
+                if (p->caps[i].exec(req->msg.value, &out) != AXK_OK) {
+                    axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_INTERNAL, "exec failed");
                     return;
                 }
             } else {
-                out = msg->value;       /* 未给实现：原样回显，便于通路自测 */
+                out = req->msg.value;   /* 未给实现：原样回显，便于通路自测 */
             }
-            if ((axk_ddcp_build_result_value(p->framer.line, AXK_DDCP_PLUGIN_LINE, msg->id, out,
-                                             &p->framer.len) != AXK_OK) ||
-                (axk_ddcp_plugin_flush(p, p->framer.len) != AXK_OK)) {
-                p->errors++;
-            }
+            axk_ddcp_plugin_reply_result(p, req, out);
             return;
         }
     }
-    axk_ddcp_plugin_reply_error(p, msg->id, AXK_DDCP_E_METHOD, "unknown tool");
+    axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_METHOD, "unknown tool");
 }
 
 /**
@@ -76,70 +234,41 @@ static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, const axk_ddcp_msg
  */
 static void axk_ddcp_plugin_handle(axk_ddcp_plugin_t *p)
 {
-    axk_ddcp_msg_t msg;
+    axk_ddcp_req_t req;
 
-    if (axk_ddcp_parse(p->framer.line, p->framer.len, &msg) != AXK_OK) {
+    (void)memset(&req, 0, sizeof(req));
+    if (axk_ddcp_plugin_req_load(p, &req) == 0) {
         p->errors++;            /* 坏行：不在总线上回错误（对端本身已异常） */
         return;
     }
 
-    if (msg.kind == AXK_DDCP_KIND_NOTIFY) {
-        if (strcmp(msg.method, AXK_DDCP_M_INITIALIZED) == 0) {
+    if (req.msg.kind == AXK_DDCP_KIND_NOTIFY) {
+        if (strcmp(req.msg.method, AXK_DDCP_M_INITIALIZED) == 0) {
             p->initialized = 1U;
         }
-        return;                 /* 通知一律不应答 */
+        axk_ddcp_plugin_req_free(&req);     /* 通知一律不应答 */
+        return;
     }
-    if (msg.kind != AXK_DDCP_KIND_REQUEST) {
+    if (req.msg.kind != AXK_DDCP_KIND_REQUEST) {
+        axk_ddcp_plugin_req_free(&req);
         return;
     }
 
     p->requests++;
 
-    if (strcmp(msg.method, AXK_DDCP_M_INITIALIZE) == 0) {
-        if ((axk_ddcp_build_initialize_result(p->framer.line, AXK_DDCP_PLUGIN_LINE, msg.id, p->server_name,
-                                              p->server_ver, &p->framer.len) != AXK_OK) ||
-            (axk_ddcp_plugin_flush(p, p->framer.len) != AXK_OK)) {
-            p->errors++;
-        }
-        return;
-    }
-    if (strcmp(msg.method, AXK_DDCP_M_TOOLS_LIST) == 0) {
-        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
-        uint32_t        n = (p->cap_cnt < (uint32_t)AXK_DDCP_TOOLS_MAX) ? p->cap_cnt : (uint32_t)AXK_DDCP_TOOLS_MAX;
-        uint32_t        i;
-
-        for (i = 0U; i < n; i++) {
-            tools[i].plugin_id = p->caps[i].plugin_id;
-            tools[i].cap_id = p->caps[i].cap_id;
-            (void)memset(tools[i].name, 0, sizeof(tools[i].name));
-            if (p->caps[i].alias != NULL) {
-                (void)strncpy(tools[i].name, p->caps[i].alias, sizeof(tools[i].name) - 1U);
-            }
-        }
-        if ((n == 0U) ||
-            (axk_ddcp_build_tools(p->framer.line, AXK_DDCP_PLUGIN_LINE, msg.id, tools, n, &p->framer.len) != AXK_OK) ||
-            (axk_ddcp_plugin_flush(p, p->framer.len) != AXK_OK)) {
-            axk_ddcp_plugin_reply_error(p, msg.id, AXK_DDCP_E_INTERNAL, "tools/list failed");
-        }
-        return;
-    }
-    if (strcmp(msg.method, AXK_DDCP_M_TOOLS_CALL) == 0) {
-        if (msg.has_tool == 0U) {
-            axk_ddcp_plugin_reply_error(p, msg.id, AXK_DDCP_E_PARAMS, "bad params");
-            return;
-        }
-        axk_ddcp_plugin_handle_call(p, &msg);
-        return;
-    }
-    if (strcmp(msg.method, "ping") == 0) {
-        if ((axk_ddcp_build_pong(p->framer.line, AXK_DDCP_PLUGIN_LINE, msg.id, &p->framer.len) != AXK_OK) ||
-            (axk_ddcp_plugin_flush(p, p->framer.len) != AXK_OK)) {
-            p->errors++;
-        }
-        return;
+    if (strcmp(req.msg.method, AXK_DDCP_M_INITIALIZE) == 0) {
+        axk_ddcp_plugin_reply_initialize(p, &req);
+    } else if (strcmp(req.msg.method, AXK_DDCP_M_TOOLS_LIST) == 0) {
+        axk_ddcp_plugin_reply_tools(p, &req);
+    } else if (strcmp(req.msg.method, AXK_DDCP_M_TOOLS_CALL) == 0) {
+        axk_ddcp_plugin_handle_call(p, &req);
+    } else if (strcmp(req.msg.method, "ping") == 0) {
+        axk_ddcp_plugin_reply_pong(p, &req);
+    } else {
+        axk_ddcp_plugin_reply_error(p, &req, AXK_DDCP_E_METHOD, "method not found");
     }
 
-    axk_ddcp_plugin_reply_error(p, msg.id, AXK_DDCP_E_METHOD, "method not found");
+    axk_ddcp_plugin_req_free(&req);
 }
 
 /**
