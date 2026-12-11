@@ -1,5 +1,14 @@
 # 变更记录
 
+## v1.1.0 — 2026-12-11
+
+- **新增 cJSON 可选后端**：`axk_ddcp_cjson_*`（把 cJSON 树转成 DDCP 消息结构 + 用 cJSON 组装应答，
+  打印走 `cJSON_PrintPreallocated`，打印阶段不再 malloc）。
+- 构建选项 `DDCP_CJSON_DIR`：指向工程里**已有**的 cJSON（如 AiPi-MagicV1 的
+  `os/components/utils/cjson`），不复制、不第二份。
+- 新增 `ddcp_example_cjson`（cJSON 版示例插件）与 `test_cjson`（与零分配后端**逐字节一致**的等价性用例）。
+- 零分配后端仍是默认：协议仓库不强制引入 DOM/堆依赖。
+
 ## v1.0.0 — 2026-12-11
 
 首个独立版本，从 AiPi-OS 抽出 DDCP 并补齐插件侧参考源码。

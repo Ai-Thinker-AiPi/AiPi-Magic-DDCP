@@ -78,6 +78,32 @@ printf '%s\n' \
   | ./build/ddcp_example_light
 ```
 
+### Optional cJSON backend
+
+The default backend parses and builds without any heap: worst-case stack 672 B, no allocation, no way to fail on
+out-of-memory. If your plugin project **already** ships cJSON (for example AiPi-MagicV1's
+`os/components/utils/cjson`), you can reuse it instead of pulling in a second JSON implementation:
+
+```bash
+cmake -S . -B build -DDDCP_CJSON_DIR=/path/to/existing/cjson
+```
+
+This builds `ddcp_cjson` (adapter + your cJSON) and `ddcp_example_cjson`, and adds the equivalence test
+`test_cjson`, which requires the two backends to produce **byte-identical** output for result / error / pong /
+tools / initialize. Do not copy cJSON into this repository — point the option at the copy you already have.
+
+Trade-off (measured on this protocol, 512 B line limit):
+
+| | Zero-alloc backend (default) | cJSON backend |
+|---|---|---|
+| Heap | none | ~40 B per node on RV32; a `tools/call` is ~8 nodes |
+| Stack | 672 B worst case | cJSON recursion, capped by `CJSON_NESTING_LIMIT` |
+| Failure mode | deterministic | allocation failure must be handled |
+| Host/plugin memory profile | identical | depends on cJSON hooks |
+
+If you use the cJSON backend on MCU, hand cJSON a static pool via `cJSON_InitHooks()` and lower
+`CJSON_NESTING_LIMIT` to 6 (the device side enforces the same depth limit).
+
 ## 5. Porting to MCU
 
 Replace two functions (see `plugin/example_light/main.c`):
