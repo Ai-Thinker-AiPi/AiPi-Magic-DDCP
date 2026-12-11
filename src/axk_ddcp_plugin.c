@@ -212,6 +212,30 @@ static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
         axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_PARAMS, "bad params");
         return;
     }
+    /* 多插件共总线时，**不是发给本插件的报文必须保持沉默**：
+     * 若在这里回 -32601，会和被寻址插件的正常应答在线上撞车。
+     * 只有"插件号是我的、但没有这个能力"才是真正的 tool not found。 */
+    {
+        uint8_t mine = 0U;
+        uint8_t pid_known = 0U;
+
+        for (i = 0U; i < p->cap_cnt; i++) {
+            if (p->caps[i].plugin_id == req->msg.plugin_id) {
+                pid_known = 1U;
+                if (p->caps[i].cap_id == req->msg.cap_id) {
+                    mine = 1U;
+                }
+            }
+        }
+        if (pid_known == 0U) {
+            return;                 /* 别的插件的事：静默 */
+        }
+        if (mine == 0U) {
+            axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_METHOD, "unknown tool");
+            return;
+        }
+    }
+
     for (i = 0U; i < p->cap_cnt; i++) {
         if ((p->caps[i].plugin_id == req->msg.plugin_id) && (p->caps[i].cap_id == req->msg.cap_id)) {
             if (p->caps[i].exec != NULL) {
@@ -233,6 +257,7 @@ static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
             return;
         }
     }
+    /* 不可能到达：上面已按 pid/cap 分派完毕 */
     axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_METHOD, "unknown tool");
 }
 

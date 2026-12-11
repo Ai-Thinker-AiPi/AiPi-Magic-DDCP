@@ -198,18 +198,30 @@ int main(void)
         check((msg.kind == AXK_DDCP_KIND_RESULT) && msg.has_value && (msg.value == 42), "结果应为 42");
     }
 
-    /* 6. 未知工具 → -32601 */
+    /* 6. 能力号不存在（插件号是本机的）→ -32601 */
     {
         char     line[600];
         uint32_t len = 0U;
         axk_ddcp_msg_t msg;
 
         reset_capture();
-        check(axk_ddcp_build_call(line, (uint32_t)sizeof(line), 10U, 9U, 9U, 1, &len) == AXK_OK, "造未知工具调用");
+        check(axk_ddcp_build_call(line, (uint32_t)sizeof(line), 10U, 3U, 99U, 1, &len) == AXK_OK, "造本机未知能力调用");
         send_line(line);
-        check(s_out_cnt == 1U, "应回一条错误");
+        check(s_out_cnt == 1U, "本机号但无此能力应回一条错误");
         check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
         check((msg.kind == AXK_DDCP_KIND_ERROR) && (msg.error_code == AXK_DDCP_E_METHOD), "应回 -32601");
+    }
+
+    /* 6b. 别的插件号 → 必须静默（共总线抢答会撞车） */
+    {
+        char     line[600];
+        uint32_t len = 0U;
+
+        reset_capture();
+        check(axk_ddcp_build_call(line, (uint32_t)sizeof(line), 10U, 9U, 9U, 1, &len) == AXK_OK, "造他机调用");
+        send_line(line);
+        check(s_out_cnt == 0U, "发给别的插件的报文必须静默，不得抢答");
+        check(s_plugin.errors == 0U, "静默不算错误");
     }
 
     /* 7. 业务失败 → -32603 */
