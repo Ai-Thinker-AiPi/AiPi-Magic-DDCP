@@ -797,7 +797,7 @@ static int32_t axk_ddcp_parse_object(axk_ddcp_json_t *j, axk_ddcp_msg_t *msg, ax
  * @param[out] msg   解析结果，不可为空（调用方已清零）
  * @return     int32_t AXK_OK 成功；AXK_ERROR 非法
  */
-static int32_t axk_ddcp_parse_impl(const char *line, uint32_t len, axk_ddcp_msg_t *msg)
+static int32_t axk_ddcp_parse_impl(const char *line, uint32_t len, axk_ddcp_msg_t *msg, uint8_t *why)
 {
     axk_ddcp_json_t   j;
     axk_ddcp_iter_t   it;
@@ -810,6 +810,9 @@ static int32_t axk_ddcp_parse_impl(const char *line, uint32_t len, axk_ddcp_msg_
     uint8_t           has_result = 0U;
     uint8_t           has_error = 0U;
 
+    if (why != NULL) {
+        *why = (uint8_t)AXK_DDCP_WHY_SYNTAX;
+    }
     if ((line == NULL) || (msg == NULL) || (len == 0U) || (len > (uint32_t)AXK_DDCP_LINE_MAX)) {
         return AXK_ERROR;
     }
@@ -864,6 +867,9 @@ static int32_t axk_ddcp_parse_impl(const char *line, uint32_t len, axk_ddcp_msg_
             has_method = 1U;
         } else if ((rc == AXK_DDCP_STR_OK) && (key_len == 6U) && (memcmp(key, "params", 6U) == 0)) {
             if (axk_ddcp_parse_object(&j, msg, AXK_DDCP_OBJ_PARAMS, 1U) != AXK_OK) {
+                if (why != NULL) {
+                    *why = (uint8_t)AXK_DDCP_WHY_PARAMS;   /* 参数类错误：插件回 -32602 */
+                }
                 return AXK_ERROR;
             }
         } else if ((rc == AXK_DDCP_STR_OK) && (key_len == 6U) && (memcmp(key, "result", 6U) == 0)) {
@@ -919,6 +925,10 @@ static int32_t axk_ddcp_parse_impl(const char *line, uint32_t len, axk_ddcp_msg_
     }
 
     return AXK_ERROR;
+    if (why != NULL) {
+        *why = (uint8_t)AXK_DDCP_WHY_NONE;
+    }
+
 }
 
 /**
@@ -946,10 +956,49 @@ int32_t axk_ddcp_parse(const char *line, uint32_t len, axk_ddcp_msg_t *msg)
         return AXK_ERROR;
     }
 
-    rc = axk_ddcp_parse_impl(line, len, msg);
+    rc = axk_ddcp_parse_impl(line, len, msg, NULL);
     if (rc != AXK_OK) {
         (void)memset(msg, 0, sizeof(*msg));
         msg->kind = AXK_DDCP_KIND_NONE;
+    }
+    return rc;
+}
+
+/**
+ * @brief 解析一行，并给出失败原因
+ *
+ * @param[in]  line 行内容（不含换行），不可为空
+ * @param[in]  len  字节数，1..AXK_DDCP_LINE_MAX
+ * @param[out] msg  输出消息，不可为空
+ * @param[out] why  失败原因，可为空
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 失败
+ */
+int32_t axk_ddcp_parse_diag(const char *line, uint32_t len, axk_ddcp_msg_t *msg, axk_ddcp_why_t *why)
+{
+    uint8_t  w = (uint8_t)AXK_DDCP_WHY_SYNTAX;
+    int32_t  rc;
+
+    if ((line == NULL) || (msg == NULL)) {
+        return AXK_ERROR;
+    }
+
+    (void)memset(msg, 0, sizeof(*msg));
+    msg->kind = AXK_DDCP_KIND_NONE;
+
+    if ((len == 0U) || (len > (uint32_t)AXK_DDCP_LINE_MAX)) {
+        if (why != NULL) {
+            *why = AXK_DDCP_WHY_SYNTAX;
+        }
+        return AXK_ERROR;
+    }
+
+    rc = axk_ddcp_parse_impl(line, len, msg, &w);
+    if (rc != AXK_OK) {
+        (void)memset(msg, 0, sizeof(*msg));
+        msg->kind = AXK_DDCP_KIND_NONE;
+    }
+    if (why != NULL) {
+        *why = (axk_ddcp_why_t)w;
     }
     return rc;
 }

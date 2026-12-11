@@ -330,6 +330,26 @@ typedef struct axk_ddcp_tool {
  *        不因此把整条报文判失败（一条坏条目不该毁掉整次枚举）。
  *        需要区分"坏条目"与"容量不足"时用 `axk_ddcp_parse_tools_ex()`。
  */
+/** @brief 解析失败的原因（供插件决定回哪个错误码） */
+typedef enum axk_ddcp_why {
+    AXK_DDCP_WHY_NONE = 0,      /**< 解析成功 */
+    AXK_DDCP_WHY_SYNTAX,        /**< 语法/结构错误 → -32700 */
+    AXK_DDCP_WHY_PARAMS         /**< params/arguments/value 类型或范围错误 → -32602 */
+} axk_ddcp_why_t;
+
+/**
+ * @brief 解析一行，并给出失败原因
+ *
+ * @param[in]  line 行内容（不含换行），不可为空
+ * @param[in]  len  字节数，1..AXK_DDCP_LINE_MAX
+ * @param[out] msg  输出消息，不可为空
+ * @param[out] why  失败原因，可为空
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 失败
+ * @note  `why` 只区分"参数类"与"其它"，用于插件回 -32602 / -32700；
+ *        要精确到字段仍需看报文本身。合同与 `axk_ddcp_parse` 完全一致。
+ */
+int32_t axk_ddcp_parse_diag(const char *line, uint32_t len, axk_ddcp_msg_t *msg, axk_ddcp_why_t *why);
+
 int32_t axk_ddcp_parse_tools(const char *line, uint32_t len, axk_ddcp_tool_t *out, uint32_t max,
                              uint32_t *count, uint32_t *dropped);
 

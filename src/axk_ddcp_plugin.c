@@ -52,27 +52,76 @@ static int32_t axk_ddcp_plugin_flush(axk_ddcp_plugin_t *p, uint32_t len)
 }
 
 /**
+ * @brief 从原始行里尽力取出 id（解析失败时用）
+ *
+ * @param[in] line 行内容
+ * @param[in] len  字节数
+ * @return    int32_t 取到的 id（0..65535）；取不到返回 -1
+ * @note 只做"找 \"id\" 后跟整数"的扫描，不解析整行；用于让设备失败得快一点，
+ *       而不是等 100 ms 超时再重发一次注定失败的报文。
+ */
+static int32_t axk_ddcp_plugin_scan_id(const char *line, uint32_t len)
+{
+    uint32_t i = 0U;
+
+    while ((i + 4U) < len) {
+        if ((line[i] == '"') && (line[i + 1U] == 'i') && (line[i + 2U] == 'd') && (line[i + 3U] == '"')) {
+            uint32_t k = i + 4U;
+            int32_t  value = 0;
+            uint32_t digits = 0U;
+
+            while ((k < len) && ((line[k] == ' ') || (line[k] == '\t') || (line[k] == ':'))) {
+                k++;
+            }
+            while ((k < len) && (line[k] >= '0') && (line[k] <= '9') && (digits < 5U)) {
+                value = (value * 10) + (int32_t)(line[k] - '0');
+                k++;
+                digits++;
+            }
+            if ((digits > 0U) && (value <= 65535)) {
+                return value;
+            }
+        }
+        i++;
+    }
+    return -1;
+}
+
+/**
  * @brief 解析当前成行报文
  *
  * @param[in,out] p   实例
  * @param[out]    req 请求上下文，不可为空
  * @return        int32_t 1 = 解析成功；0 = 坏行（已计错误）
  */
-static int32_t axk_ddcp_plugin_req_load(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
+static int32_t axk_ddcp_plugin_req_load(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req, axk_ddcp_why_t *why)
 {
 #if AXK_DDCP_PLUGIN_HAVE_CJSON
     req->json = cJSON_ParseWithLength(p->framer.line, (size_t)p->framer.len);
-    if ((req->json == NULL) || (axk_ddcp_cjson_to_msg(req->json, &req->msg) != AXK_OK)) {
-        if (req->json != NULL) {
-            cJSON_Delete(req->json);
-            req->json = NULL;
+    if (req->json == NULL) {
+        if (why != NULL) {
+            *why = AXK_DDCP_WHY_SYNTAX;
         }
         return 0;
     }
+    if (axk_ddcp_cjson_to_msg(req->json, &req->msg) != AXK_OK) {
+        cJSON_Delete(req->json);
+        req->json = NULL;
+        if (why != NULL) {
+            *why = AXK_DDCP_WHY_PARAMS;     /* json 合法但字段不合法 */
+        }
+        return 0;
+    }
+    if (why != NULL) {
+        *why = AXK_DDCP_WHY_NONE;
+    }
     return 1;
 #else
-    (void)req;
-    return (axk_ddcp_parse(p->framer.line, p->framer.len, &req->msg) == AXK_OK) ? 1 : 0;
+    {
+        int32_t rc = axk_ddcp_parse_diag(p->framer.line, p->framer.len, &req->msg, why);
+
+        return (rc == AXK_OK) ? 1 : 0;
+    }
 #endif
 }
 
@@ -124,6 +173,19 @@ static void axk_ddcp_plugin_reply_error(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
     rc = axk_ddcp_build_error(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id, code, message, &len);
 #endif
     if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
+        p->errors++;
+    }
+}
+
+/**
+ * @brief 按已知 id 回一条错误（解析失败路径用，两个后端输出一致）
+ */
+static void axk_ddcp_plugin_reply_error_id(axk_ddcp_plugin_t *p, uint16_t id, int32_t code, const char *message)
+{
+    uint32_t len = 0U;
+
+    if ((axk_ddcp_build_error(p->framer.line, AXK_DDCP_PLUGIN_LINE, id, code, message, &len) != AXK_OK) ||
+        (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
         p->errors++;
     }
 }
@@ -212,6 +274,12 @@ static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
         axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_PARAMS, "bad params");
         return;
     }
+    if (req->msg.has_value == 0U) {
+        /* Issue #1：缺 arguments.value 不能当 0 执行——电源类能力里 0 是"关断"，
+         * 漏参会被当成一次真实动作。缺参就是非法参数。 */
+        axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_PARAMS, "missing arguments.value");
+        return;
+    }
     /* 多插件共总线时，**不是发给本插件的报文必须保持沉默**：
      * 若在这里回 -32601，会和被寻址插件的正常应答在线上撞车。
      * 只有"插件号是我的、但没有这个能力"才是真正的 tool not found。 */
@@ -266,11 +334,23 @@ static void axk_ddcp_plugin_handle_call(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
  */
 static void axk_ddcp_plugin_handle(axk_ddcp_plugin_t *p)
 {
-    axk_ddcp_req_t req;
+    axk_ddcp_req_t  req;
+    axk_ddcp_why_t  why = AXK_DDCP_WHY_SYNTAX;
 
     (void)memset(&req, 0, sizeof(req));
-    if (axk_ddcp_plugin_req_load(p, &req) == 0) {
-        p->errors++;            /* 坏行：不在总线上回错误（对端本身已异常） */
+    if (axk_ddcp_plugin_req_load(p, &req, &why) == 0) {
+        int32_t rid = axk_ddcp_plugin_scan_id(p->framer.line, p->framer.len);
+
+        if (rid < 0) {
+            p->errors++;        /* 无法定位 id：静默（对端也无法匹配应答） */
+            return;
+        }
+        if (why == AXK_DDCP_WHY_PARAMS) {
+            axk_ddcp_plugin_reply_error_id(p, (uint16_t)rid, AXK_DDCP_E_PARAMS, "invalid params");
+        } else {
+            axk_ddcp_plugin_reply_error_id(p, (uint16_t)rid, AXK_DDCP_E_PARSE, "parse error");
+        }
+        p->errors++;
         return;
     }
 

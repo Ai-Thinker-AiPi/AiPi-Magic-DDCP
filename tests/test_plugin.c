@@ -54,9 +54,13 @@ static int32_t capture_write(void *ctx, const uint8_t *buf, uint16_t len)
     return (int32_t)len;
 }
 
+/** @brief cap_inc 被调用的次数（用于断言"缺参时没有执行能力"） */
+static uint32_t s_exec_calls;
+
 /** @brief 能力桩：入参 +1 */
 static int32_t cap_inc(int16_t in, int16_t *out)
 {
+    s_exec_calls++;
     *out = (int16_t)(in + 1);
     return AXK_OK;
 }
@@ -236,6 +240,73 @@ int main(void)
         check(s_out_cnt == 1U, "应回一条错误");
         check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
         check((msg.kind == AXK_DDCP_KIND_ERROR) && (msg.error_code == AXK_DDCP_E_INTERNAL), "应回 -32603");
+    }
+
+    /* Issue #1：缺 arguments.value 必须回 -32602，且不得执行能力（不能被当成 0） */
+    {
+        char     line[600];
+        axk_ddcp_msg_t msg;
+        uint32_t before = s_exec_calls;
+
+        reset_capture();
+        (void)snprintf(line, sizeof(line),
+                       "{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tools/call\","
+                       "\"params\":{\"name\":\"3.1\"}}");
+        send_line(line);
+        check(s_out_cnt == 1U, "缺参应回一条错误（不得静默）");
+        check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
+        check((msg.kind == AXK_DDCP_KIND_ERROR) && (msg.error_code == AXK_DDCP_E_PARAMS), "缺参应回 -32602");
+        check(s_exec_calls == before, "缺参时不得执行能力（0 不能被当默认值）");
+
+        /* 显式传 0 仍要正常执行：这才是"关断"语义 */
+        reset_capture();
+        (void)snprintf(line, sizeof(line),
+                       "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\","
+                       "\"params\":{\"name\":\"3.1\",\"arguments\":{\"value\":0}}}");
+        send_line(line);
+        check(s_out_cnt == 1U, "显式 0 应正常应答");
+        check(s_exec_calls == (before + 1U), "显式 0 应执行能力");
+    }
+
+    /* Issue #2：结构/参数错但 id 明确时必须应答（不能只静默等超时） */
+    {
+        char     line[600];
+        axk_ddcp_msg_t msg;
+        uint32_t before = s_plugin.errors;
+
+        /* arguments 不是对象 → -32602，id 回显 */
+        reset_capture();
+        (void)snprintf(line, sizeof(line),
+                       "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"tools/call\","
+                       "\"params\":{\"name\":\"3.1\",\"arguments\":1}}");
+        send_line(line);
+        check(s_out_cnt == 1U, "arguments 类型错应回一条");
+        check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
+        check((msg.kind == AXK_DDCP_KIND_ERROR) && (msg.id == 40U) && (msg.error_code == AXK_DDCP_E_PARAMS),
+              "应回 id=40 的 -32602");
+
+        /* value 超出 int16 → -32602，id 回显 */
+        reset_capture();
+        (void)snprintf(line, sizeof(line),
+                       "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"tools/call\","
+                       "\"params\":{\"name\":\"3.1\",\"arguments\":{\"value\":40000}}}");
+        send_line(line);
+        check(s_out_cnt == 1U, "值越界应回一条");
+        check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
+        check((msg.id == 41U) && (msg.error_code == AXK_DDCP_E_PARAMS), "应回 id=41 的 -32602");
+
+        /* 语法错但有 id → -32700，id 回显 */
+        reset_capture();
+        (void)snprintf(line, sizeof(line), "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":");
+        send_line(line);
+        check(s_out_cnt == 1U, "语法错但 id 明确应回一条");
+        check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
+        check((msg.id == 42U) && (msg.error_code == AXK_DDCP_E_PARSE), "应回 id=42 的 -32700");
+
+        /* 无 id 的坏行 → 静默并计数 */
+        reset_capture();
+        send_line("{not json");
+        check((s_out_cnt == 0U) && (s_plugin.errors > before), "无 id 的坏行应静默并计数");
     }
 
     /* 7b. 业务错误码透传：-32002 原样回，其它负值归一成 -32603 */
