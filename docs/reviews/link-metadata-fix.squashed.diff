@@ -1,0 +1,876 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 5c07cf3..e1d8e23 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -68,6 +68,34 @@
+   - 用例 35 → **40 组**：收全 / 中间丢块 / 丢首块 / 长度不符 / 块数不符 / 空传输 /
+     begin-end 的错误与背压路径。
+ 
++- **上位机数据链路：元数据评审修复（2026-12-14，Standards / Spec 两轴 + 独立复现）**：
++  - **P0 块数口径**：`total_blocks` 由 `axk_link_count_blocks(total_len)` 算出，而原实现
++    按"每次 `send()` 剩下多少"切块 —— 只要调用方分批，声明与实发就对不上。实测
++    `2600` 拆 `1300+1300` 声明 7 块、实发 8 块，收端只能判 `BLK_MISMATCH`，一次完整传输
++    被当成"没收全"；拆 7 批时更夸张（声明 7、实发 26）。修法：发送侧增加 1022 字节块缓冲，
++    **块只由 `total_len` 决定**，攒满才发、最后不满一块由 `end()` 补发。现在 1/2/7 批的
++    线上字节**逐字节相同**；
++  - **P0 背压重试重发元数据块**：`tx_hdr_pending` 原先等 `send_header()` 返回 OK 才清，
++    重试入口会先冲完待发帧、再看到标志还在而重新组一帧 —— 线上出现两份 1 号块，收端把
++    第二份当普通数据块（块号 1 ≠ 期望 2）判 `GAP`。实测 `send` 路径线上 399 字节（三份
++    133）、`end` 路径 269 字节；改成"组帧即视为已发"后分别是 269 / 136；
++  - **EOT 构造收成一处**：`axk_link_end()` 复用 `axk_link_send_eot()`，不再各拼一份帧
++    （这段曾各自出过 P0，两份副本必然分叉）；顺带修掉"重试 EOT 会把结束标记算成一个块、
++    并把上一帧载荷重复计入 `tx_bytes`"的记账错误；
++  - **裸发送口径统一**：头文件此前写"裸 `send()` 不会触发结算"，实现里其实会回调 ——
++    现在按实现统一为 `AXK_LINK_XFER_NO_HEADER` + `xfer_id = 0`（收端无法区分"没声明元数据"
++    与"元数据丢了"，两者都是没有自证依据），头文件与 `host-link.md` 一并更正；
++  - 新增 `rx_payload_bytes`（**载荷口径**，不含帧头/填充/元数据块，与 `tx_bytes` 对账）；
++    `rx_blk_err` 补上"元数据块头 CRC 坏"（文档写了、实现此前永不计数）；
++  - `begin()` 拒绝超过 `AXK_LINK_XFER_MAX_LEN`（65535 × 1022 ≈ 66.9 MB）的总长：
++    `total_blocks` 只有 2 字节，超了就永远无法用块数自证；
++  - 删除未使用的 `AXK_LINK_XFER_UNFINISHED`（自注"本层不出这个值"，属多余 API 面）；
++  - 代价：实例 +1022 字节（约 2.1 → **3.2 KB**，仍必须静态分配）；带元数据的传输是
++    "攒满一块才发"，`send()` 返回 `AXK_OK` 只代表字节已被本层接收，要低时延实时流请用裸 `send()`；
++  - 用例 40 → **45 组**（分批一致性 / 两条背压重试路径 / 裸发送结算 / 载荷计数 / 上限）；
++    5 处语义级注入（块型按调用切、标志提交后才清、载荷计数含元数据、去掉上限、裸发送改 reason）
++    **全部被抓**。
++
+ - **程序槽管理 `service/slot`（2026-12-12）**：A/B 双槽 + 断电安全写序 + 启动尝试回滚。
+   - 槽 = 1 个头部扇区（32 B 槽头）+ 1 个数据扇区，共 8 KB；
+   - 写序：擦头（立即失效）→ 写数据 → **回读校验 CRC** → 最后写头（提交点）；
+diff --git a/docs/host-link.md b/docs/host-link.md
+index 5f6bd58..5879f59 100644
+--- a/docs/host-link.md
++++ b/docs/host-link.md
+@@ -1,6 +1,6 @@
+ # 上位机数据链路（axk_link）说明
+ 
+-> 适用版本：内核 `fc60a61` 及以后（协议随 `axk_link.h` 演进）
++> 适用版本：内核 `6e3116b`（传输元数据落地）及以后（协议随 `axk_link.h` 演进）
+ > 代码：`include/axk/comm/axk_link.h`、`src/components/comm/link/axk_link.c`
+ > 工具：`tools/link/axk_link_tool.py`（Python 参考实现）、`tools/link/axk_link_vectors.c`（与 C 实现对拍）
+ 
+@@ -79,6 +79,15 @@ data area = [00 0D] + 元数据 13 字节 + 0x1A 填到 128
+ | ≤ 882 | 128（SOH） | 126 |
+ | > 882 | 1024（STX） | 1022 |
+ 
++**块只由 `total_len` 决定，与发送方把数据拆成几次 `send` 无关**：发送侧有 1022 字节的
++块缓冲，攒满一块才发，最后不满一块由 `end()` 补发。这是"块数能对账"的前提——
++若按每次调用的剩余量切块，`1300+1300` 会声明 7 块、实发 8 块，接收端只能判
++`BLK_MISMATCH`，把一次完整传输当成"没收全"。
++
++`total_blocks` 只有 2 字节，因此单次传输的载荷上限是
++`AXK_LINK_XFER_MAX_LEN = 65535 × 1022 ≈ 66.9 MB`；超出时 `axk_link_begin()` 直接返回
++`AXK_ERROR`（这样的传输永远无法用块数自证，不如在声明时就失败）。
++
+ ### 2.3 结束标记（EOT）
+ 
+ ```
+@@ -116,15 +125,19 @@ uint16_t crc16_xmodem(const uint8_t *p, uint32_t n)
+ 
+ ```c
+ axk_link_begin(l, xfer_id, total_len);   /* 声明 id 与总长；总块数由本层算出 */
+-axk_link_send(l, chunk1, n1);            /* 第一块自动是元数据块 */
+-axk_link_send(l, chunk2, n2);            /* 可多次 */
+-axk_link_end(l);                         /* 冲完待发帧 → 补元数据块（若未发）→ 发 EOT */
++axk_link_send(l, chunk1, n1);            /* 第一块自动是元数据块；数据先攒进块缓冲 */
++axk_link_send(l, chunk2, n2);            /* 可多次，怎么分批都不影响块划分 */
++axk_link_end(l);                         /* 元数据块（若未发）→ 补最后不满一块 → EOT */
+ ```
+ 
+ - 不调 `begin/end`、只用 `send()` 也可以：那是裸数据流，**本层无法证明收全**。
++  它同样会在 EOT 时结算——结果为 `NO_HEADER`（`xfer_id` 传 0），表示"这次传输没有元数据"。
+ - `begin` 与 `end` 都可能返回 `AXK_TIMEOUT`（后端背压）：**稍后原样重试同一调用**即可；
+-  待发帧与偏移由本层保存，线上不会留半截帧。
++  待发帧与偏移由本层保存，线上不会留半截帧，**也不会重复发已组好的帧**（含元数据块）。
+ - 元数据块不夹数据，所以背压重试永远不会误跳过调用方的字节。
++- 带元数据的传输是"攒满一块才发"：`send()` 返回 `AXK_OK` 不代表这些字节已经在线上，
++  只代表已被本层接收。要边收边发、低时延的实时流，请用裸 `send()`。
++- **超出声明总长的 `send()` 返回 `AXK_ERROR`**（语义已错位，需 `reset` 后重来）。
+ 
+ ---
+ 
+@@ -138,7 +151,7 @@ axk_link_end(l);                         /* 冲完待发帧 → 补元数据块
+ | `AXK_LINK_XFER_GAP` | 块号不连续（中间丢块） | 丢弃本次、按自己的策略重传 |
+ | `AXK_LINK_XFER_LEN_MISMATCH` | 实收字节数 ≠ 声明总长 | 同上（尾部丢块/多收） |
+ | `AXK_LINK_XFER_BLK_MISMATCH` | 实收块数 ≠ 声明总块数 | 同上 |
+-| `AXK_LINK_XFER_NO_HEADER` | 收到数据块但没收到元数据块（丢首块） | 丢弃本次、重传 |
++| `AXK_LINK_XFER_NO_HEADER` | 收到数据块但没收到元数据块（丢首块，或发送方本来就走裸发送） | 丢弃本次、重传 |
+ 
+ > 「迟迟没有 EOT」本层不判——那是上层的传输超时（建议 ≥ 2× 整包线时长）。
+ 
+@@ -180,7 +193,7 @@ axk_link_end(l);                         /* 冲完待发帧 → 补元数据块
+ |---|---|---|
+ | `half_frame_ms` | 500 ms 起；9600 baud 或 WiFi 抖动大时上调 | 它是"**字节间**空闲"阈值；1024 字节块在 9600 baud 下的整帧时长 ≈ 1.07 s |
+ | 接收任务节奏（`poll` 间隔） | UART/CDC：≤ 5 ms；WiFi：收到可读事件就调 | 一次 `poll` 只取一轮（≤256 字节），1024 块需要多次 |
+-| 实例存放 | **必须 static/全局**（`axk_link_t` 约 2.1 KB） | 4 KB 任务栈放不下 |
++| 实例存放 | **必须 static/全局**（`axk_link_t` 约 3.2 KB） | 4 KB 任务栈放不下 |
+ | 发送串行化 | 调用方保证同一时刻只有一个发送者 | 本模块不加锁（零 OSAL 依赖） |
+ 
+ ---
+@@ -198,6 +211,7 @@ axk_link_end(l);                         /* 冲完待发帧 → 补元数据块
+ | `rx_eot` | 事件 | 收到的结束标记数 |
+ | `rx_xfers_ok` / `rx_xfers_bad` | 事件 | 结算为收全 / 没收全的传输数 |
+ | `rx_xfer_gaps` | 事件 | 块号缺口数（**丢块的直接证据**） |
++| `rx_payload_bytes` | 字节 | 交付的**载荷**字节数（不含帧头/填充/元数据块），与 `tx_bytes` 同口径，可直接做吞吐对账 |
+ | `tx_blocks` / `tx_bytes` | 块 / 字节 | 成功发出的块数 / 载荷字节数 |
+ | `tx_partial` / `tx_err` | 事件 | 正常短写续发次数 / 硬失败次数（两者必须分开看） |
+ | `tx_xfers` | 事件 | 完成的传输数（`end` 成功） |
+@@ -256,7 +270,7 @@ python3 tools/link/axk_link_tool.py encode --id 0x1234 --data $(python3 -c "prin
+ ```bash
+ # 仓库根目录
+ gcc -std=c99 -I include -I config tools/link/axk_link_vectors.c \
+-    build-lin-t/libaxk_core.a -o /tmp/axk_link_vectors
++    build-lin/libaxk_core.a -o /tmp/axk_link_vectors
+ /tmp/axk_link_vectors            > /tmp/c_vectors.txt
+ python3 tools/link/axk_link_tool.py vectors > /tmp/py_vectors.txt
+ diff /tmp/c_vectors.txt /tmp/py_vectors.txt && echo "C 与参考实现一致"
+@@ -292,4 +306,5 @@ diff /tmp/c_vectors.txt /tmp/py_vectors.txt && echo "C 与参考实现一致"
+ 2. **EOT 不是完整证明**，只表示"发送方认为发完了"；完整性看结算结果。
+ 3. **块号回绕**：数据块 255 之后回到 1，与元数据块的 1 号块靠"当前是否在传输中"区分，
+    上位机实现必须照此判断。
+-4. **裸发送模式**（不 `begin/end`）不产生结算，本层不承担完整性判断。
++4. **裸发送模式**（不 `begin/end`）也会结算，但只能是 `NO_HEADER`（`xfer_id=0`）：
++   本层不承担它的完整性判断，上层要么忽略该 reason，要么改用 `begin/end`。
+diff --git a/docs/modules.md b/docs/modules.md
+index 1790c61..b0fbb30 100644
+--- a/docs/modules.md
++++ b/docs/modules.md
+@@ -33,7 +33,7 @@
+ |---|---|---|
+ | DDCP 报文层（设备侧 MCP：JSON-RPC 2.0 + 按行分帧） | 子模块 `third_party/ddcp/src/` | V1b 已实现（报文层 + 传输层 + 能力桥接；产品侧经 `axk_cap_invoke_id()` 调用，接线已完成） |
+ | DDCP 传输（在途请求 / 超时重发 / 握手） | `transport/` | V1b（已实现，含 20 组用例） |
+-| 上位机数据链路（XMODEM-1K 块 + CRC16，**与具体传输无关**；首块带传输元数据、结束标记带 CRC，**与 XMODEM 工具不互通**） | `link/` | V1b 已实现（`axk_link_*`；`begin/send/end` 声明传输 id/总长/总块数，接收端在 EOT 结算"收全 / GAP / 长度不符 / 块数不符 / 缺元数据"；后端经 `axk_link_ops_t` 注入，USB-CDC / UART / WiFi 各实现一份，内核不含驱动）。协议与真机验证清单见 [host-link.md](host-link.md)，联调工具 `tools/link/` |
++| 上位机数据链路（XMODEM-1K 块 + CRC16，**与具体传输无关**；首块带传输元数据、结束标记带 CRC，**与 XMODEM 工具不互通**） | `link/` | V1b 已实现（`axk_link_*`；`begin/send/end` 声明传输 id/总长/总块数，接收端在 EOT 结算"收全 / GAP / 长度不符 / 块数不符 / 缺元数据"；**块划分只由总长决定，与调用方怎么分批无关**；后端经 `axk_link_ops_t` 注入，USB-CDC / UART / WiFi 各实现一份，内核不含驱动）。协议与真机验证清单见 [host-link.md](host-link.md)，联调工具 `tools/link/` |
+ 
+ ### 系统服务 `service/`
+ 
+diff --git a/docs/tests.md b/docs/tests.md
+index f2b86a3..bd826e0 100644
+--- a/docs/tests.md
++++ b/docs/tests.md
+@@ -35,7 +35,7 @@ setarch "$(uname -m)" -R ctest --test-dir build-tsan --output-on-failure
+ | `ddcp_transport` | `test_ddcp_transport.c` | 传输层：握手注册、调用、超时重发（同 id）、错 id 忽略、丢行中止、事件回调、发送失败、重复主键、参数边界 | ✓ | ✓ | ✓ |
+ | `e1_task_reuse` | `tests/freertos_host/axk_regress_task_reuse.c` | 回归：连续创建-退出超过物理池后，任务复用不得破坏调度器（评审 P0） | — | — | ✓ |
+ | `slot` | `test_slot.c` | 程序槽：空 Flash、写 A/B、seq 递增、mark_good、重启重选、位翻转判坏、断电写序、启动尝试回滚、故障注入、边界 | ✓ | ✓ | ✓ |
+-| `link` | `test_link.c` | 上位机数据链路（40 组）：CRC 已知向量、**线格式断言**（大端长度头/0x1A 填充/CRC 覆盖数据区，含手工拼帧的解码侧）、短/长块往返、位翻转、块号反码与块号 0、**伪 STX 前缀后的重同步**（1 字节噪声 / 133 字节伪长前缀）、一次 feed 多帧、坏帧后救回、逐字节分片、半帧超时边界（`>=` 与"同一卡住只计一次"）、过期半帧不吞新帧、poll 空管道/超时/读失败/谎报长度、后端短写/**背压（返回 0）**/**硬失败**三者分开计数、**结束标记带 CRC**（数据区里的 0x04 错位后不得触发 on_eot）、EOT 前有待发帧、长度头非法与长度 0、块号回绕、末块拆分（126/127/882/883）、统计精确性、重复块号必须交付、reset 语义、open/close 失败、换绑回调、重入拒绝（feed 与 send）、**传输元数据结算**（收全 / 中间丢块 GAP / 丢首块 NO_HEADER / 长度不符 / 块数不符 / 空传输）、begin-end 的错误与背压路径、未初始化与空参数防御 | ✓ | ✓ | ✓ |
++| `link` | `test_link.c` | 上位机数据链路（45 组）：CRC 已知向量、**线格式断言**（大端长度头/0x1A 填充/CRC 覆盖数据区，含手工拼帧的解码侧）、短/长块往返、位翻转、块号反码与块号 0、**伪 STX 前缀后的重同步**（1 字节噪声 / 133 字节伪长前缀）、一次 feed 多帧、坏帧后救回、逐字节分片、半帧超时边界（`>=` 与"同一卡住只计一次"）、过期半帧不吞新帧、poll 空管道/超时/读失败/谎报长度、后端短写/**背压（返回 0）**/**硬失败**三者分开计数、**结束标记带 CRC**（数据区里的 0x04 错位后不得触发 on_eot）、EOT 前有待发帧、长度头非法与长度 0、块号回绕、末块拆分（126/127/882/883）、统计精确性、重复块号必须交付、reset 语义、open/close 失败、换绑回调、重入拒绝（feed 与 send）、**传输元数据结算**（收全 / 中间丢块 GAP / 丢首块 NO_HEADER / 长度不符 / 块数不符 / 空传输）、**分批与块数一致性**（1/2/7 批的线上字节必须逐字节相同）、**背压重试不重发元数据块**（send 与 end 两条路径）、裸发送结算 NO_HEADER + `rx_payload_bytes` 口径、载荷上限（`AXK_LINK_XFER_MAX_LEN` 恰好通过 / 超 1 字节被拒）、begin-end 的错误与背压路径、未初始化与空参数防御 | ✓ | ✓ | ✓ |
+ | `diag` | `test_diag.c` | 诊断：心跳准点/迟到/回绕、自检到期与不连跑、失败隔离与诊断码、外部故障上报与恢复、容量与快照 | ✓ | ✓ | ✓ |
+ | `sched` | `test_sched.c` | 调度器：绝对时间到期、同一时刻不连跑、落后只补一次、故障隔离、容量与摘除、毫秒回绕 | ✓ | ✓ | ✓ |
+ | `ddcp_mt_*` | `tools/ddcp/stress/axk_ddcp_stress_transport.c` | 传输层极限：多线程并发、512/513 边界、分片投递、事件风暴、reset 竞态（仅 linux，pthread） | — | ✓ | — |
+@@ -67,7 +67,7 @@ setarch "$(uname -m)" -R ctest --test-dir build-tsan --output-on-failure
+ |---|---|---|---|---|
+ | `arch/host/port/axk_port_host.c` | 100% | 100% | 100% | 9 函数全边界 |
+ | `common/axk_crc.c` | 100% | 100% | 100% | |
+-| `components/comm/link/axk_link.c` | 99.8% | 100% | 90.0% | 剩 1 行为不变式下不可达的缓冲满防御（见第五节） |
++| `components/comm/link/axk_link.c` | 99.4% | 100% | 90.2% | 剩 2 行为不变式下不可达的缓冲满防御（见第五节） |
+ | `components/comm/transport/axk_ddcp_cap_bridge.c` | 90.0% | 100% | 66.7% | 剩余为能力分派失败分支（需插件侧故障注入） |
+ | `components/comm/transport/axk_ddcp_transport.c` | 96.3% | 93.8% | 84.8% | 剩余 12 行 `LCOV_EXCL_LINE`：仅 OSAL 故障注入可达（见第五节） |
+ | `components/execution/capability/axk_cap.c` | 96.2% | 100% | 90.9% | 剩余为绑定表满/重复绑定等防御分支 |
+@@ -82,9 +82,9 @@ setarch "$(uname -m)" -R ctest --test-dir build-tsan --output-on-failure
+ | `kernel/ipc/axk_mailbox.c` | 100% | 100% | 100% | |
+ | `kernel/mempool/axk_mempool.c` | 100% | 100% | 93.8% | |
+ | `kernel/osal/port/linux/axk_osal_linux.c` | 94.8% | 100% | 87.3% | 剩余为 `pthread_*` 失败回滚（需故障注入）与 sim/其它用例已覆盖分支 |
+-| **合计** | **96.2%** | **99.4%** | **86.2%** | 2485 行 / 181 函数 / 1773 分支 |
++| **合计** | **95.2%** | **99.5%** | **83.5%** | 2859 行 / 182 函数 / 2169 分支 |
+ 
+-> 口径：本表数字以 `tools/coverage.sh /tmp/axk-cov 95` 的输出为准（2026-12-14 实测，含 `slot` / `diag` / `sched` / `ddcp_transport` / `ddcp_cap_bridge` / `link` / `crc`）。
++> 口径：本表数字以 `tools/coverage.sh /tmp/axk-cov 95` 的输出为准（2026-12-14 修完链路元数据 P0 后复跑，脚本只度量 host+linux；含 `slot` / `diag` / `sched` / `ddcp_transport` / `ddcp_cap_bridge` / `link` / `crc`）。
+ > 若与实测不符，以实测为准并更新本表——**不允许出现"文档一个数、复跑另一个数"**。
+ 
+ > 口径：`lcov --capture` → `--extract src/ tools/sim/`。`AXK_LOGD` 在 `AXK_CONFIG_LOG_LEVEL=0` 下被预处理整段消除，不计入可执行行。
+@@ -117,6 +117,11 @@ setarch "$(uname -m)" -R ctest --test-dir build-tsan --output-on-failure
+ | 回调内再调 `send` 不被拒 | `link` 的 `case32`（`g_reenter_send_ret == AXK_ERROR`） |
+ | 元数据块结算被跳过（EOT 只回调不做对账） | `link` 的 `case37`/`case38`/`case39`/`case40`（GAP / NO_HEADER / LEN_MISMATCH / BLK_MISMATCH 必须逐一出结果） |
+ | 块号连续性不检查 | `link` 的 `case37`（删中间帧后必须结算为 GAP，`rx_xfer_gaps >= 1`） |
++| 块划分按"每次调用剩余量"决定（旧行为：分批即丢块数一致性） | `link` 的 `case41`（1/2/7 批的线上字节必须逐字节相同，且都结算 OK） |
++| 元数据块"提交成功才清待发标志"（旧行为：背压重试重发两份） | `link` 的 `case42`/`case43`（线上字节数分别必须是 269 / 136） |
++| `rx_payload_bytes` 把元数据块也算成载荷 | `link` 的 `case42`/`case44`（结算后必须恰好等于载荷字节数） |
++| `begin` 不校验载荷上限（`total_blocks` 溢出后永远对不上账） | `link` 的 `case45`（上限通过、上限 +1 必须 `AXK_ERROR`） |
++| 裸发送不结算 / 结算成别的 reason | `link` 的 `case44`（必须 `NO_HEADER` 且 `id == 0`） |
+ 
+ > 真机方案（待接线）：见 [ddcp-hardware-test.md](ddcp-hardware-test.md)；
+ > 协议规范与插件参考实现见子模块：`third_party/ddcp/docs/ddcp-mcp.md`、`third_party/ddcp/docs/ddcp-plugin-guide.md`；
+diff --git a/include/axk/comm/axk_link.h b/include/axk/comm/axk_link.h
+index fcddf25..9b48588 100644
+--- a/include/axk/comm/axk_link.h
++++ b/include/axk/comm/axk_link.h
+@@ -46,8 +46,8 @@
+  *   - **禁止在中断里调用**任何需要阻塞的路径：ISR 只把字节推进自己的环形缓冲，
+  *     由接收任务取走后调用 `axk_link_feed()`。
+  *
+- * 内存：`axk_link_t` 约 2.1 KB（收发各一个最大帧缓冲，全双工必须同时持有），
+- * **必须静态分配或放在全局区**；放进 4 KB 任务栈会溢出。
++ * 内存：`axk_link_t` 约 3.2 KB（收发各一个最大帧缓冲 + 一个 1022 字节的发送块缓冲，
++ * 全双工必须同时持有），**必须静态分配或放在全局区**；放进 4 KB 任务栈会溢出。
+  *
+  * 错误可观测性：`axk_link_stats_get()` 给出 rx_bytes / rx_blocks / rx_crc_err /
+  *   rx_blk_err / rx_desync / rx_short / tx_blocks 等计数。**丢字节不再只表现为"偶发超时"**：
+@@ -101,6 +101,15 @@
+  */
+ #define AXK_LINK_XFER_HDR_LEN   13U
+ 
++/**
++ * @brief 一次传输可声明的最大载荷长度
++ *
++ * @note 元数据里的 `total_blocks` 只有 2 字节，按本层切块规则最多表达 65535 块；
++ *       超过这个长度的传输**无法用块数自证**，`axk_link_begin()` 直接拒绝。
++ *       上限 = 65535 × 1022 字节 ≈ 66.9 MB。
++ */
++#define AXK_LINK_XFER_MAX_LEN   (0xFFFFUL * (AXK_LINK_BLOCK_LONG - AXK_LINK_LEN_HDR))
++
+ /** @brief 数据区填充字节（XMODEM 习惯值 SUB） */
+ #define AXK_LINK_PAD            0x1AU
+ 
+@@ -184,8 +193,7 @@ typedef enum axk_link_xfer_reason {
+     AXK_LINK_XFER_NO_HEADER,    /**< 没收到元数据块（丢的是第 1 块） */
+     AXK_LINK_XFER_LEN_MISMATCH, /**< 收到的字节数不等于声明的总长 */
+     AXK_LINK_XFER_BLK_MISMATCH, /**< 收到的块数不等于声明的总块数 */
+-    AXK_LINK_XFER_GAP,          /**< 块号不连续（中间丢了块） */
+-    AXK_LINK_XFER_UNFINISHED    /**< 之后迟迟没有 EOT（由上层用超时判，本层不出这个值） */
++    AXK_LINK_XFER_GAP           /**< 块号不连续（中间丢了块） */
+ } axk_link_xfer_reason_t;
+ 
+ /**
+@@ -196,8 +204,11 @@ typedef enum axk_link_xfer_reason {
+  * @param[in] reason   结算结果；AXK_LINK_XFER_OK 表示收全
+  * @param[in] got_len  实际收到的载荷字节数（诊断用）
+  * @param[in] got_blks 实际收到的数据块数（诊断用）
+- * @note **只在用了 `axk_link_begin()`/`axk_link_end()` 的传输上回调**；
+- *       裸 `axk_link_send()`（不声明元数据）不会触发，本层也就无法证明收全。
++ * @note **裸 `axk_link_send()`（不声明元数据）也会回调**，结算为
++ *       `AXK_LINK_XFER_NO_HEADER`、`xfer_id` 传 0：收端无法区分"发送方没声明元数据"
++ *       与"元数据块丢了"，两者都是"这次传输没有自证依据"。上层若只跑裸数据流，
++ *       忽略该 reason 即可。真正的 `AXK_LINK_XFER_OK`（收全）只可能在走过
++ *       `begin`/`end` 的传输上出现。
+  */
+ typedef void (*axk_link_xfer_fn)(void *ctx, uint16_t xfer_id, axk_link_xfer_reason_t reason,
+                                  uint32_t got_len, uint32_t got_blks);
+@@ -221,6 +232,7 @@ typedef struct axk_link_stats {
+     uint32_t rx_xfers_ok;   /**< 【事件】结算为"收全"的传输次数 */
+     uint32_t rx_xfers_bad;  /**< 【事件】结算为"没收全"的传输次数 */
+     uint32_t rx_xfer_gaps;  /**< 【事件】块号不连续次数（丢块的直接证据） */
++    uint32_t rx_payload_bytes; /**< 【字节】交付的载荷字节数（按帧内长度累加，不含帧头/填充） */
+ } axk_link_stats_t;
+ 
+ /**
+@@ -254,8 +266,14 @@ typedef struct axk_link {
+     uint8_t               in_cb;                   /**< 1 = 正在执行块/EOT 回调（禁止回调内重入） */
+     uint16_t              tx_off;                   /**< 待发帧已写出的字节数 */
+     uint16_t              tx_len;                   /**< 待发帧总字节数；0 = 没有待发帧 */
+-    uint16_t              tx_acct;                  /**< 该帧已计入调用方数据的载荷字节数（重试时跳过） */
++    uint16_t              tx_acct;                  /**< 本次调用已消费的字节数（重试时跳过这些，避免重复计入） */
+     uint8_t               tx_blk_next;              /**< 待发帧的块号（冲完才推进 tx_blk） */
++    uint16_t              tx_frame_payload;         /**< 待发帧/刚提交帧的载荷字节数（记账用，与 tx_acct 无关） */
++    uint8_t               tx_is_eot;                /**< 1 = 待发帧是 EOT（提交时不推进块号、不计块数） */
++    uint16_t              tx_fill;                  /**< 发送块缓冲内已攒的字节数（带元数据的传输专用） */
++    uint16_t              tx_blk_cap;               /**< 当前正在攒的块的载荷容量（1022 或 126） */
++    uint32_t              tx_xfer_used;             /**< 本次传输已从调用方消费的字节数（含缓冲） */
++    uint8_t               tx_blk_buf[AXK_LINK_BLOCK_LONG - AXK_LINK_LEN_HDR]; /**< 发送块缓冲 */
+     uint16_t              tx_xfer_id;               /**< 本次传输 id（begin 声明） */
+     uint32_t              tx_xfer_len;              /**< 本次传输总长（begin 声明） */
+     uint16_t              tx_xfer_blocks;           /**< 本次传输总块数（begin 算出） */
+diff --git a/src/components/comm/link/axk_link.c b/src/components/comm/link/axk_link.c
+index d5621be..3463e25 100644
+--- a/src/components/comm/link/axk_link.c
++++ b/src/components/comm/link/axk_link.c
+@@ -62,7 +62,10 @@ static void axk_link_discard(axk_link_t *l, uint16_t n)
+  * @param[in] len 载荷总字节数
+  * @return    uint16_t 数据块数（len == 0 时为 0）
+  * @note 必须与 `axk_link_send()` 的切块规则逐字一致，否则接收端拿声明值一对账就报
+- *       `AXK_LINK_XFER_BLK_MISMATCH`。规则：≤882 用 128 字节块，其余 1024。
++ *       `AXK_LINK_XFER_BLK_MISMATCH`。规则：剩余 ≤882 用 128 字节块，其余 1024。
++ * @note **块只由 total_len 决定，与调用方把数据拆成几次 send 无关**：带元数据的传输
++ *       在发送侧有块缓冲（`tx_blk_buf`），攒满才发、最后不满一块由 `end()` 补发。
++ *       这是"块数能对账"的前提（评审 P0：按调用来切块时，1300+1300 会声明 7 实发 8）。
+  */
+ uint16_t axk_link_count_blocks(uint32_t len)
+ {
+@@ -277,6 +280,13 @@ static void axk_link_parse(axk_link_t *l)
+ 
+             hdr_crc  = (uint16_t)(((uint16_t)p[11] << 8U) | (uint16_t)p[12]);
+             hdr_want = axk_crc16_xmodem(p, 11U);
++            if ((p[0] == (uint8_t)AXK_LINK_XFER_MAGIC0) && (p[1] == (uint8_t)AXK_LINK_XFER_MAGIC1) &&
++                (hdr_crc != hdr_want)) {
++                /* 长得像元数据块、头 CRC 却不对：按普通数据块处理（不能吞掉 13 字节
++                 * 可能的合法数据），但要记一笔——头文件与说明书把"元数据块头非法"
++                 * 归在 rx_blk_err，此前这条计数永远为零。 */
++                l->st.rx_blk_err++;
++            }
+             if ((p[0] == (uint8_t)AXK_LINK_XFER_MAGIC0) && (p[1] == (uint8_t)AXK_LINK_XFER_MAGIC1) &&
+                 (p[2] == (uint8_t)AXK_LINK_XFER_VER) && (hdr_crc == hdr_want)) {
+                 l->rx_xfer_id     = (uint16_t)(((uint16_t)p[3] << 8U) | (uint16_t)p[4]);
+@@ -308,6 +318,7 @@ static void axk_link_parse(axk_link_t *l)
+ 
+         l->last_rx_blk = l->rbuf[1];
+         l->st.rx_blocks++;
++        l->st.rx_payload_bytes += (uint32_t)plen;   /* 载荷口径：不含帧头/填充/元数据块 */
+         l->stalled = 0U;   /* 收到合法块：本次"半帧卡住"事件结束 */
+         if (l->on_block != NULL) {
+             l->in_cb = 1U;
+@@ -392,6 +403,8 @@ static int32_t axk_link_tx_flush(axk_link_t *l)
+  * @param[in,out] l 实例
+  * @return        int32_t AXK_OK 成功；其它见 `axk_link_tx_flush`
+  * @note 成功时才推进块号与计数：中途失败/背压时块号不变，重试仍用同一块号。
++ * @note **EOT 不走块记账**（`tx_is_eot`）：否则重试 EOT 会把结束标记算成一个块，
++ *       并把上一帧的载荷字节重复计入 `tx_bytes`。
+  */
+ static int32_t axk_link_tx_commit(axk_link_t *l)
+ {
+@@ -400,12 +413,15 @@ static int32_t axk_link_tx_commit(axk_link_t *l)
+     if (rc != AXK_OK) {
+         return rc;
+     }
+-    l->tx_blk    = l->tx_blk_next;
+-    l->tx_blk_next = 0U;
+-    l->st.tx_blocks++;
+-    l->st.tx_bytes += l->tx_acct;
++    if (l->tx_is_eot == 0U) {
++        l->tx_blk      = l->tx_blk_next;
++        l->tx_blk_next = 0U;
++        l->st.tx_blocks++;
++        l->st.tx_bytes += (uint32_t)l->tx_frame_payload;
++    }
+     l->tx_len    = 0U;
+     l->tx_off    = 0U;
++    l->tx_is_eot = 0U;
+     /* `tx_acct` 保留：重试的调用方要据此跳过已经计入的数据 */
+ 
+     return AXK_OK;
+@@ -419,6 +435,8 @@ static int32_t axk_link_tx_commit(axk_link_t *l)
+  * @param[in]     len   载荷字节数（≤ block - AXK_LINK_LEN_HDR）
+  * @param[in]     block 数据区长度：AXK_LINK_BLOCK_SHORT 或 AXK_LINK_BLOCK_LONG
+  * @return        int32_t AXK_OK 成功；AXK_TIMEOUT 背压；AXK_ERROR 后端失败
++ * @note 组帧即视为"已消费"：帧已经完整落在 `tbuf` 里，背压重试只需要续写，
++ *       不会重新组帧，也不会重复计入调用方的数据（`tx_acct` 由调用方维护）。
+  */
+ static int32_t axk_link_tx_frame(axk_link_t *l, const uint8_t *data, uint16_t len, uint16_t block)
+ {
+@@ -447,10 +465,11 @@ static int32_t axk_link_tx_frame(axk_link_t *l, const uint8_t *data, uint16_t le
+     f[3U + block] = (uint8_t)(crc >> 8U);
+     f[4U + block] = (uint8_t)(crc & 0xFFU);
+ 
+-    l->tx_len      = (uint16_t)(1U + 2U + block + 2U);
+-    l->tx_off      = 0U;
+-    l->tx_acct     = len;
+-    l->tx_blk_next = blk;
++    l->tx_len           = (uint16_t)(1U + 2U + block + 2U);
++    l->tx_off           = 0U;
++    l->tx_frame_payload = len;
++    l->tx_is_eot        = 0U;
++    l->tx_blk_next      = blk;
+ 
+     return axk_link_tx_commit(l);
+ }
+@@ -462,6 +481,9 @@ static int32_t axk_link_tx_frame(axk_link_t *l, const uint8_t *data, uint16_t le
+  * @return        int32_t AXK_OK 成功；AXK_TIMEOUT 背压；AXK_ERROR 后端失败
+  * @note 载荷布局见头文件 `AXK_LINK_XFER_HDR_LEN`；`hdr_crc16` 覆盖元数据前 11 字节。
+  *       元数据块不夹数据，所以 `tx_acct` 恒为 0 —— 背压重试不会误跳过调用方的字节。
++ * @note **`tx_hdr_pending` 在这里就清掉**（组帧即视为已发）：背压时帧已完整落在
++ *       `tbuf` 里，重试只续写；若留到 `tx_commit` 成功再清，重试入口会先把这帧冲完、
++ *       再因为标志还在而**重新组一帧**，线上出现两份元数据块（评审 P0）。
+  */
+ static int32_t axk_link_send_header(axk_link_t *l)
+ {
+@@ -495,10 +517,13 @@ static int32_t axk_link_send_header(axk_link_t *l)
+     f[3U + AXK_LINK_BLOCK_SHORT] = (uint8_t)(crc >> 8U);
+     f[4U + AXK_LINK_BLOCK_SHORT] = (uint8_t)(crc & 0xFFU);
+ 
+-    l->tx_len      = (uint16_t)(1U + 2U + AXK_LINK_BLOCK_SHORT + 2U);
+-    l->tx_off      = 0U;
+-    l->tx_acct     = 0U;
+-    l->tx_blk_next = 1U;
++    l->tx_len           = (uint16_t)(1U + 2U + AXK_LINK_BLOCK_SHORT + 2U);
++    l->tx_off           = 0U;
++    l->tx_acct          = 0U;
++    l->tx_frame_payload = 0U;   /* 元数据不是调用方的载荷字节 */
++    l->tx_is_eot        = 0U;
++    l->tx_blk_next      = 1U;
++    l->tx_hdr_pending   = 0U;
+ 
+     return axk_link_tx_commit(l);
+ }
+@@ -639,7 +664,54 @@ int32_t axk_link_send(axk_link_t *l, const uint8_t *data, uint32_t len)
+         if (rc != AXK_OK) {
+             return rc;
+         }
+-        l->tx_hdr_pending = 0U;
++    }
++
++    /* 带元数据的传输：块按"整段剩余"切，**攒满才发、跨调用累积**。
++     * 这样总块数只由 begin 声明的 total_len 决定，与调用方把数据拆成几次 send 无关；
++     * 否则收端拿声明的 total_blocks 对账必然报 BLK_MISMATCH（评审 P0：1300+1300 实测
++     * 声明 7 块、实发 8 块，把一次完整传输判成"没收全"）。 */
++    if (l->tx_xfer_active != 0U) {
++        uint32_t room_total = l->tx_xfer_len - l->tx_xfer_used;
++
++        if (rest > room_total) {
++            return AXK_ERROR;   /* 给的数据超过 begin 声明的总长：语义已错，要求 reset */
++        }
++        while (rest > 0U) {
++            uint16_t room;
++            uint16_t take;
++
++            if (l->tx_fill == 0U) {
++                /* 新块：按"还没成块的总字节数（含本调用剩下的这部分）"选块型，
++                 * 与 axk_link_count_blocks() 的规则逐字一致。此刻 tx_fill 为 0，
++                 * `tx_xfer_used` 正好是已装进完整块的字节数。 */
++                uint32_t remaining = l->tx_xfer_len - l->tx_xfer_used;
++
++                l->tx_blk_cap = (remaining > (uint32_t)AXK_LINK_SHORT_MAX)
++                                ? (uint16_t)(AXK_LINK_BLOCK_LONG - AXK_LINK_LEN_HDR)
++                                : (uint16_t)(AXK_LINK_BLOCK_SHORT - AXK_LINK_LEN_HDR);
++            }
++            room = (uint16_t)(l->tx_blk_cap - l->tx_fill);
++            take = (rest > (uint32_t)room) ? room : (uint16_t)rest;
++
++            (void)memcpy(&l->tx_blk_buf[l->tx_fill], data, (size_t)take);
++            l->tx_fill       = (uint16_t)(l->tx_fill + take);
++            l->tx_xfer_used += (uint32_t)take;
++            l->tx_acct       = (uint16_t)(l->tx_acct + take);
++            data += take;
++            rest -= (uint32_t)take;
++
++            if (l->tx_fill == l->tx_blk_cap) {
++                rc = axk_link_tx_frame(l, l->tx_blk_buf, l->tx_fill,
++                                       (uint16_t)(l->tx_blk_cap + AXK_LINK_LEN_HDR));
++                l->tx_fill = 0U;   /* 组帧即视为已消费：背压重试只续写，不重发 */
++                if (rc != AXK_OK) {
++                    return rc;
++                }
++            }
++        }
++        l->tx_acct = 0U;
++
++        return AXK_OK;
+     }
+ 
+     while (rest > 0U) {
+@@ -650,6 +722,8 @@ int32_t axk_link_send(axk_link_t *l, const uint8_t *data, uint32_t len)
+         uint16_t cap   = (uint16_t)(block - AXK_LINK_LEN_HDR);
+         uint16_t take  = (rest > (uint32_t)cap) ? cap : (uint16_t)rest;
+ 
++        /* 先记账再组帧：若这一帧被背压卡住，调用方重发时要跳过这些字节 */
++        l->tx_acct = take;
+         rc = axk_link_tx_frame(l, data, take, block);
+ 
+         if (rc != AXK_OK) {
+@@ -663,14 +737,39 @@ int32_t axk_link_send(axk_link_t *l, const uint8_t *data, uint32_t len)
+     return AXK_OK;
+ }
+ 
++/**
++ * @brief 把发送块缓冲里最后那点不满一块的数据补发出去
++ *
++ * @param[in,out] l 实例
++ * @return        int32_t AXK_OK 成功（含"没有待补数据"）；其它见 `axk_link_tx_frame`
++ * @note 只在 `begin` 的传输里有效：裸 `send()` 的每帧都是当场发出的，没有缓冲。
++ */
++static int32_t axk_link_flush_partial(axk_link_t *l)
++{
++    int32_t rc;
++
++    if ((l->tx_xfer_active == 0U) || (l->tx_fill == 0U)) {
++        return AXK_OK;
++    }
++    rc = axk_link_tx_frame(l, l->tx_blk_buf, l->tx_fill,
++                           (uint16_t)(l->tx_blk_cap + AXK_LINK_LEN_HDR));
++    l->tx_fill = 0U;   /* 组帧即视为已消费 */
++
++    return rc;
++}
++
+ /**
+  * @brief 发送 EOT
+  *
+  * @param[in,out] l 实例
+  * @return        int32_t AXK_OK 成功；AXK_ERROR 失败
++ * @note 这是**唯一**的 EOT 出口：`axk_link_end()` 也走它，不再自己拼一份帧。
++ *       若正处在 `begin` 的传输里，会先把元数据块（若还没发）与最后不满一块的数据
++ *       补发出去，再发结束标记；但**不改传输状态**（`tx_xfer_active` 由 `end()` 清）。
+  */
+ int32_t axk_link_send_eot(axk_link_t *l)
+ {
++    uint8_t *f = &l->tbuf[0];
+     uint16_t crc;
+     int32_t  rc;
+ 
+@@ -685,22 +784,32 @@ int32_t axk_link_send_eot(axk_link_t *l)
+         }
+         l->tx_acct = 0U;
+     }
++    /* 元数据块必须先于任何数据块；最后不满一块的数据也要先补发 */
++    if (l->tx_hdr_pending != 0U) {
++        rc = axk_link_send_header(l);
++        if (rc != AXK_OK) {
++            return rc;
++        }
++    }
++    rc = axk_link_flush_partial(l);
++    if (rc != AXK_OK) {
++        return rc;
++    }
+ 
+-    l->tbuf[0] = (uint8_t)AXK_LINK_EOT;
+-    crc = axk_crc16_xmodem(&l->tbuf[0], 1U);
+-    l->tbuf[1] = (uint8_t)(crc >> 8U);
+-    l->tbuf[2] = (uint8_t)(crc & 0xFFU);
+-    l->tx_len  = (uint16_t)AXK_LINK_EOT_LEN;
+-    l->tx_off  = 0U;
+-    l->tx_acct = 0U;
++    /* EOT 帧的构造只此一处：`axk_link_end()` 复用本函数，不再各写一份
++     * （两份副本曾各自出过 P0，改一处漏一处）。 */
++    f[0] = (uint8_t)AXK_LINK_EOT;
++    crc = axk_crc16_xmodem(f, 1U);
++    f[1] = (uint8_t)(crc >> 8U);
++    f[2] = (uint8_t)(crc & 0xFFU);
+ 
+-    rc = axk_link_tx_flush(l);
+-    if (rc == AXK_OK) {
+-        l->tx_len = 0U;
+-        l->tx_off = 0U;
+-    }
++    l->tx_len           = (uint16_t)AXK_LINK_EOT_LEN;
++    l->tx_off           = 0U;
++    l->tx_acct          = 0U;
++    l->tx_frame_payload = 0U;
++    l->tx_is_eot        = 1U;
+ 
+-    return rc;
++    return axk_link_tx_commit(l);
+ }
+ 
+ /**
+@@ -708,8 +817,10 @@ int32_t axk_link_send_eot(axk_link_t *l)
+  *
+  * @param[in,out] l         实例
+  * @param[in]     xfer_id   传输 id
+- * @param[in]     total_len 本次传输的载荷总字节数
++ * @param[in]     total_len 本次传输的载荷总字节数（≤ `AXK_LINK_XFER_MAX_LEN`）
+  * @return        int32_t AXK_OK 成功；AXK_TIMEOUT 背压；AXK_ERROR 参数/状态非法
++ * @note 总长超过 `AXK_LINK_XFER_MAX_LEN`（`total_blocks` 的 2 字节装不下）直接拒绝：
++ *       与其发一次永远无法自证收全的传输，不如让调用方在 begin 时就失败。
+  */
+ int32_t axk_link_begin(axk_link_t *l, uint16_t xfer_id, uint32_t total_len)
+ {
+@@ -721,6 +832,9 @@ int32_t axk_link_begin(axk_link_t *l, uint16_t xfer_id, uint32_t total_len)
+     if (l->tx_xfer_active != 0U) {
+         return AXK_ERROR;   /* 上一次传输还没 end：先 end 或 reset */
+     }
++    if (total_len > (uint32_t)AXK_LINK_XFER_MAX_LEN) {
++        return AXK_ERROR;
++    }
+     if (l->tx_len != 0U) {
+         rc = axk_link_tx_commit(l);
+         if (rc != AXK_OK) {
+@@ -735,6 +849,9 @@ int32_t axk_link_begin(axk_link_t *l, uint16_t xfer_id, uint32_t total_len)
+     l->tx_xfer_active = 1U;
+     l->tx_hdr_pending = 1U;
+     l->tx_blk         = 0U;   /* 元数据块必须是 1 号块 */
++    l->tx_fill        = 0U;   /* 块缓冲清空：块只由 total_len 决定 */
++    l->tx_blk_cap     = 0U;
++    l->tx_xfer_used   = 0U;
+ 
+     return AXK_OK;
+ }
+@@ -747,42 +864,19 @@ int32_t axk_link_begin(axk_link_t *l, uint16_t xfer_id, uint32_t total_len)
+  */
+ int32_t axk_link_end(axk_link_t *l)
+ {
+-    uint16_t crc;
+-    int32_t  rc;
++    int32_t rc;
+ 
+     if ((l == NULL) || (l->initialized == 0U) || (l->in_cb != 0U)) {
+         return AXK_ERROR;
+     }
+-    if (l->tx_len != 0U) {
+-        rc = axk_link_tx_commit(l);
+-        if (rc != AXK_OK) {
+-            return rc;
+-        }
+-        l->tx_acct = 0U;
+-    }
+     if (l->tx_xfer_active == 0U) {
+         return axk_link_send_eot(l);   /* 没 begin 过：等价于裸结束标记 */
+     }
+-    if (l->tx_hdr_pending != 0U) {
+-        rc = axk_link_send_header(l);
+-        if (rc != AXK_OK) {
+-            return rc;
+-        }
+-        l->tx_hdr_pending = 0U;
+-    }
+-
+-    l->tbuf[0] = (uint8_t)AXK_LINK_EOT;
+-    crc = axk_crc16_xmodem(&l->tbuf[0], 1U);
+-    l->tbuf[1] = (uint8_t)(crc >> 8U);
+-    l->tbuf[2] = (uint8_t)(crc & 0xFFU);
+-    l->tx_len  = (uint16_t)AXK_LINK_EOT_LEN;
+-    l->tx_off  = 0U;
+-    l->tx_acct = 0U;
+-    rc = axk_link_tx_flush(l);
++    /* send_eot 会先把待发帧、元数据块、最后不满一块的数据都补发出去 */
++    rc = axk_link_send_eot(l);
+     if (rc == AXK_OK) {
+-        l->tx_len         = 0U;
+-        l->tx_off         = 0U;
+         l->tx_xfer_active = 0U;
++        l->tx_xfer_used   = 0U;
+         l->st.tx_xfers++;
+     }
+ 
+@@ -930,6 +1024,11 @@ int32_t axk_link_reset(axk_link_t *l)
+     l->tx_blk_next = 0U;
+     l->tx_xfer_active = 0U;
+     l->tx_hdr_pending = 0U;
++    l->tx_fill        = 0U;
++    l->tx_blk_cap     = 0U;
++    l->tx_xfer_used   = 0U;
++    l->tx_frame_payload = 0U;
++    l->tx_is_eot      = 0U;
+     l->rx_xfer_active = 0U;
+     l->rx_got_len     = 0U;
+     l->rx_got_blocks  = 0U;
+diff --git a/tests/test_link.c b/tests/test_link.c
+index dc228b4..b5a8ea4 100644
+--- a/tests/test_link.c
++++ b/tests/test_link.c
+@@ -1434,7 +1434,7 @@ static int wire_drop_frame(wire_t *w, uint32_t index)
+ }
+ 
+ /**
+- * @brief 篡改内存线路上元数据块里的"总总长/总块数"，并重算头部与帧 CRC
++ * @brief 篡改内存线路上元数据块里的"总长/总块数"，并重算头部与帧 CRC
+  *
+  * @param[in,out] w      内存桩
+  * @param[in]     len    要写进去的声明总长
+@@ -1664,6 +1664,212 @@ static void case_xfer_len_mismatch(void)
+           "case39b: 空传输必须结算为 OK（0 字节 0 块）");
+ }
+ 
++/* ============================ 元数据：块数与背压 ============================ */
++
++/** @brief 用例 41 的基线线路（"一次发完"那份），供另外两种分批方式逐字节比对 */
++static uint8_t  s_wire_base[16384];
++
++/** @brief 用例 41 的基线线路长度 */
++static uint32_t s_wire_base_len;
++
++/**
++ * @brief 用例 41：同一传输按不同方式分批 send，块数与线上字节必须完全一致
++ *
++ * @return 无
++ *
++ * @note 这是 2026-12-14 评审的 **P0**：`total_blocks` 由 `axk_link_count_blocks(总长)`
++ *       算出，若发送侧按"每次调用剩下多少"来切块，`1300+1300` 会声明 7 块、实发 8 块，
++ *       收端拿声明值一对账就判 `BLK_MISMATCH`，一次完整传输被当成"没收全"。
++ *       修法：发送侧带块缓冲，块只由总长决定。判据就是"怎么分批，线上字节都一样"。
++ */
++static void case_xfer_chunked(void)
++{
++    static uint8_t payload[2600];
++    static wire_t w;
++    static sink_t s;
++    static xfer_sink_t x;
++    static axk_link_t l;
++    uint32_t i;
++    uint16_t want = axk_link_count_blocks(2600U);
++
++    check(want == 7U, "case41: 2600 字节按规则应切成 7 块");
++    for (i = 0U; i < 2600U; i++) {
++        payload[i] = (uint8_t)((i * 7U) + 1U);
++    }
++
++    /* A：一次发完（基线） */
++    (void)memset(&w, 0, sizeof(w));
++    (void)memset(&s, 0, sizeof(s));
++    (void)memset(&x, 0, sizeof(x));
++    check(axk_link_init(&l, &s_ops, &w, sink_block, sink_eot, &s, NULL) == AXK_OK, "case41: A init");
++    check(axk_link_set_xfer_sink(&l, on_xfer, &x) == AXK_OK, "case41: A set_xfer_sink");
++    check(axk_link_begin(&l, 41U, 2600U) == AXK_OK, "case41: A begin");
++    check(axk_link_send(&l, payload, 2600U) == AXK_OK, "case41: A send");
++    check(axk_link_end(&l) == AXK_OK, "case41: A end");
++    check(stats_of(&l)->tx_blocks == (uint32_t)(want + 1U), "case41: A 实发块数（含元数据块）必须等于声明+1");
++    s_wire_base_len = w.len;
++    check(s_wire_base_len <= (uint32_t)sizeof(s_wire_base), "case41: A 线路长度不得超出基线缓冲");
++    (void)memcpy(s_wire_base, w.buf, (size_t)s_wire_base_len);
++    drain(&l, &w);
++    check((x.calls == 1U) && (x.reason == AXK_LINK_XFER_OK), "case41: A 必须结算为 OK");
++    check((x.got_len == 2600U) && (x.got_blks == (uint32_t)want), "case41: A 实收字节/块数必须与声明一致");
++
++    /* B：1300 + 1300（评审复现用的那一组） */
++    (void)memset(&w, 0, sizeof(w));
++    (void)memset(&s, 0, sizeof(s));
++    (void)memset(&x, 0, sizeof(x));
++    check(axk_link_init(&l, &s_ops, &w, sink_block, sink_eot, &s, NULL) == AXK_OK, "case41: B init");
++    check(axk_link_set_xfer_sink(&l, on_xfer, &x) == AXK_OK, "case41: B set_xfer_sink");
++    check(axk_link_begin(&l, 41U, 2600U) == AXK_OK, "case41: B begin");
++    check(axk_link_send(&l, &payload[0], 1300U) == AXK_OK, "case41: B send#1");
++    check(axk_link_send(&l, &payload[1300], 1300U) == AXK_OK, "case41: B send#2");
++    check(axk_link_end(&l) == AXK_OK, "case41: B end");
++    check((w.len == s_wire_base_len) &&
++          (memcmp(w.buf, s_wire_base, (size_t)s_wire_base_len) == 0),
++          "case41: B 线上字节必须与一次发完逐字节相同（块数不能随分批方式变）");
++    drain(&l, &w);
++    check((x.calls == 1U) && (x.reason == AXK_LINK_XFER_OK), "case41: B 必须结算为 OK");
++    check((x.got_len == 2600U) && (x.got_blks == (uint32_t)want), "case41: B 实收字节/块数必须与声明一致");
++
++    /* C：7 批，每批都不满一块 */
++    (void)memset(&w, 0, sizeof(w));
++    (void)memset(&s, 0, sizeof(s));
++    (void)memset(&x, 0, sizeof(x));
++    check(axk_link_init(&l, &s_ops, &w, sink_block, sink_eot, &s, NULL) == AXK_OK, "case41: C init");
++    check(axk_link_set_xfer_sink(&l, on_xfer, &x) == AXK_OK, "case41: C set_xfer_sink");
++    check(axk_link_begin(&l, 41U, 2600U) == AXK_OK, "case41: C begin");
++    for (i = 0U; i < 6U; i++) {
++        check(axk_link_send(&l, &payload[i * 400U], 400U) == AXK_OK, "case41: C send(400)");
++    }
++    check(axk_link_send(&l, &payload[2400], 200U) == AXK_OK, "case41: C send(200)");
++    check(axk_link_end(&l) == AXK_OK, "case41: C end");
++    check((w.len == s_wire_base_len) &&
++          (memcmp(w.buf, s_wire_base, (size_t)s_wire_base_len) == 0),
++          "case41: C 线上字节必须与一次发完逐字节相同");
++    drain(&l, &w);
++    check((x.calls == 1U) && (x.reason == AXK_LINK_XFER_OK), "case41: C 必须结算为 OK");
++
++    /* D：超出声明总长必须拒绝，而不是默默多收 */
++    check(axk_link_begin(&l, 42U, 4U) == AXK_OK, "case41: D begin");
++    check(axk_link_send(&l, payload, 5U) == AXK_ERROR, "case41: D 超过声明总长的 send 必须失败");
++    check(axk_link_reset(&l) == AXK_OK, "case41: D reset");
++}
++
++/**
++ * @brief 用例 42：元数据块写出遇背压 → 原样重试不得重发第二份
++ *
++ * @return 无
++ *
++ * @note 评审 **P0**：`tx_hdr_pending` 原先等 `send_header()` 返回 OK 才清，重试入口
++ *       会先把待发帧冲完、再看到标志还在而重新组一帧，线上出现两份元数据块；
++ *       收端把第二份当普通数据块（块号 1 ≠ 期望 2）→ `GAP`。
++ */
++static void case_xfer_retry_header(void)
++{
++    static wire_t w;
++    static sink_t s;
++    static xfer_sink_t x;
++    static axk_link_t l;
++    static uint8_t payload[5];
++
++    (void)memset(payload, 0xA5, sizeof(payload));
++    (void)memset(&w, 0, sizeof(w));
++    (void)memset(&s, 0, sizeof(s));
++    (void)memset(&x, 0, sizeof(x));
++    check(axk_link_init(&l, &s_ops, &w, sink_block, sink_eot, &s, NULL) == AXK_OK, "case42: init");
++    check(axk_link_set_xfer_sink(&l, on_xfer, &x) == AXK_OK, "case42: set_xfer_sink");
++    check(axk_link_begin(&l, 77U, 5U) == AXK_OK, "case42: begin");
++    w.zero_left = 1;   /* 第一次写就背压：元数据块整帧卡住 */
++    check(axk_link_send(&l, payload, 5U) == AXK_TIMEOUT, "case42: 元数据块背压时必须返回 AXK_TIMEOUT");
++    check(axk_link_send(&l, payload, 5U) == AXK_OK, "case42: 原样重试同一调用应成功");
++    check(axk_link_end(&l) == AXK_OK, "case42: end");
++    check(w.len == 269U, "case42: 线上必须恰好 269 字节（1 份元数据 + 1 数据块 + EOT）");
++    drain(&l, &w);
++    check((x.calls == 1U) && (x.reason == AXK_LINK_XFER_OK), "case42: 必须结算为 OK（不能是 GAP）");
++    check((x.id == 77U) && (x.got_len == 5U) && (x.got_blks == 1U), "case42: 结算字段必须正确");
++    check(stats_of(&l)->rx_payload_bytes == 5U, "case42: 载荷计数不得把元数据块算进去");
++}
++
++/**
++ * @brief 用例 43：直接重试 end() 遇背压 → 同样不得重发元数据块
++ *
++ * @return 无
++ */
++static void case_xfer_retry_end(void)
++{
++    static wire_t w;
++    static sink_t s;
++    static xfer_sink_t x;
++    static axk_link_t l;
++
++    (void)memset(&w, 0, sizeof(w));
++    (void)memset(&s, 0, sizeof(s));
++    (void)memset(&x, 0, sizeof(x));
++    check(axk_link_init(&l, &s_ops, &w, sink_block, sink_eot, &s, NULL) == AXK_OK, "case43: init");
++    check(axk_link_set_xfer_sink(&l, on_xfer, &x) == AXK_OK, "case43: set_xfer_sink");
++    check(axk_link_begin(&l, 78U, 5U) == AXK_OK, "case43: begin");
++    w.zero_left = 1;
++    check(axk_link_end(&l) == AXK_TIMEOUT, "case43: 没发数据也要先把元数据发出去，背压时应报超时");
++    check(axk_link_end(&l) == AXK_OK, "case43: 原样重试 end 应成功");
++    check(w.len == 136U, "case43: 线上只能是 1 份元数据块 + EOT（136 字节）");
++    drain(&l, &w);
++    check((x.calls == 1U) && (x.reason == AXK_LINK_XFER_LEN_MISMATCH),
++          "case43: 声明 5 字节却一个数据块没发，必须结算为 LEN_MISMATCH");
++    check(x.got_len == 0U, "case43: 实收字节必须为 0（元数据块不计载荷）");
++}
++
++/**
++ * @brief 用例 44：裸 send 也会结算为 NO_HEADER（文档口径），载荷计数只算载荷
++ *
++ * @return 无
++ */
++static void case_bare_send_settles(void)
++{
++    static wire_t w;
++    static sink_t s;
++    static xfer_sink_t x;
++    static axk_link_t l;
++    static uint8_t payload[40];
++
++    (void)memset(payload, 0x5A, sizeof(payload));
++    (void)memset(&w, 0, sizeof(w));
++    (void)memset(&s, 0, sizeof(s));
++    (void)memset(&x, 0, sizeof(x));
++    check(axk_link_init(&l, &s_ops, &w, sink_block, sink_eot, &s, NULL) == AXK_OK, "case44: init");
++    check(axk_link_set_xfer_sink(&l, on_xfer, &x) == AXK_OK, "case44: set_xfer_sink");
++    check(axk_link_send(&l, payload, sizeof(payload)) == AXK_OK, "case44: 裸 send");
++    check(axk_link_send_eot(&l) == AXK_OK, "case44: 裸 send_eot");
++    drain(&l, &w);
++    check((x.calls == 1U) && (x.reason == AXK_LINK_XFER_NO_HEADER) && (x.id == 0U),
++          "case44: 裸发送必须结算为 NO_HEADER 且 id 为 0");
++    check(stats_of(&l)->rx_xfers_bad == 1U, "case44: 裸发送也要计入 rx_xfers_bad");
++    check(stats_of(&l)->rx_payload_bytes == (uint32_t)sizeof(payload),
++          "case44: rx_payload_bytes 只统计载荷字节");
++}
++
++/**
++ * @brief 用例 45：块数上限——超过 total_blocks 能表达的总长必须在 begin 就被拒
++ *
++ * @return 无
++ */
++static void case_xfer_max_len(void)
++{
++    static wire_t w;
++    static sink_t s;
++    static axk_link_t l;
++
++    (void)memset(&w, 0, sizeof(w));
++    (void)memset(&s, 0, sizeof(s));
++    check(axk_link_count_blocks(AXK_LINK_XFER_MAX_LEN) == 0xFFFFU,
++          "case45: 上限总长应恰好切出 65535 块");
++    check(axk_link_init(&l, &s_ops, &w, sink_block, sink_eot, &s, NULL) == AXK_OK, "case45: init");
++    check(axk_link_begin(&l, 1U, (uint32_t)AXK_LINK_XFER_MAX_LEN) == AXK_OK,
++          "case45: 恰好上限必须允许");
++    check(axk_link_reset(&l) == AXK_OK, "case45: reset");
++    check(axk_link_begin(&l, 1U, (uint32_t)AXK_LINK_XFER_MAX_LEN + 1U) == AXK_ERROR,
++          "case45: 超过上限必须在 begin 就被拒（块数装不下，永远无法自证收全）");
++}
++
+ /**
+  * @brief 入口
+  *
+@@ -1712,6 +1918,11 @@ int main(void)
+     case_xfer_no_header();
+     case_xfer_len_mismatch();
+     case_xfer_blk_mismatch();
++    case_xfer_chunked();
++    case_xfer_retry_header();
++    case_xfer_retry_end();
++    case_bare_send_settles();
++    case_xfer_max_len();
+ 
+     if (s_fail == 0) {
+         (void)printf("[PASS] link: 线格式/CRC/重同步/半帧/poll/统计/防御 全部通过\r\n");
+@@ -1720,3 +1931,4 @@ int main(void)
+     (void)printf("[FAIL] link: %d 项断言失败\r\n", s_fail);
+     return (s_fail > 255) ? 255 : s_fail;
+ }
++
