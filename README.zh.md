@@ -91,8 +91,8 @@ printf '%s\n' \
 
 | 取值 | 行为 |
 |---|---|
-| `DDCP_USE_CJSON 0`（默认） | 零分配后端：不用堆，最坏栈 672 B |
-| `DDCP_USE_CJSON 1` | 插件参考实现用你工程里已有的 cJSON 解析与组装 |
+| `DDCP_USE_CJSON 0`（默认） | 零分配后端：不用堆（固定结构体/栈预算见 `docs/ddcp-mcp.md` §8；v1.6 已扩大解析结构体，最坏栈需按实际调用链复测） |
+| `DDCP_USE_CJSON 1` | 插件参考实现用你工程里已有的 cJSON 组装应答；请求校验/字段提取仍用同一份零分配 `axk_ddcp_parse_diag`（两种配置解析语义完全一致） |
 
 `DDCP_CJSON_DIR` 指向已有那份（相对 `config/` 或绝对路径都行）——**不要把 cJSON 复制进本仓**。
 目录里没有 `cJSON.h` 时 CMake 会直接报错，不会静默退回。

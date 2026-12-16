@@ -32,7 +32,7 @@ cp    src/axk_ddcp_plugin.c your_project/src/
 | 宏 | 默认 | 说明 |
 |---|---|---|
 | `AXK_DDCP_LINE_MAX` | 512 | 单行上限，别改；设备侧按这个判超长 |
-| `AXK_DDCP_TOOLS_MAX` | 16 | 一次 `tools/list` 最多返回多少条 |
+| `AXK_DDCP_TOOLS_MAX` | 8 | 一次 `tools/list` 枚举的工具总数上限（也是单页条数上限；装不下时按行宽分页） |
 
 ---
 
@@ -50,11 +50,17 @@ static uint32_t port_read(uint8_t *buf, uint32_t cap)
     return n;
 }
 
-/* 写一行（不含换行也行，插件实现会自动补 '\n'） */
+/* 写一行正文：插件回调只传内容（不含 '\n'），由这里补换行并确认全部写完 */
 static int32_t port_write(void *ctx, const uint8_t *buf, uint16_t len)
 {
     (void)ctx;
-    return (uart_write_all(UART_PLUGIN, buf, len) == (int32_t)len) ? (int32_t)len : -1;
+    if (uart_write_all(UART_PLUGIN, buf, len) != (int32_t)len) {
+        return -1;
+    }
+    if (uart_write_all(UART_PLUGIN, (const uint8_t *)"\n", 1) != 1) {
+        return -1;
+    }
+    return (int32_t)len;
 }
 ```
 
@@ -78,8 +84,14 @@ static int32_t cap_light_on(int16_t in, int16_t *out)
 }
 
 static const axk_ddcp_plugin_cap_t g_caps[] = {
-    { 1U, 1U, "light.on",  cap_light_on },   /* 工具名 = "1.1" */
-    { 1U, 2U, "light.off", cap_light_on },   /* 工具名 = "1.2" */
+    {
+        .plugin_id = 1U, .cap_id = 1U, .alias = "light.on", .exec = cap_light_on,  /* 工具名 = "1.1" */
+        /* v1.6 可选元数据：都能省略；不知道就省略（设备显示未知） */
+        .kind = AXK_DDCP_TOOL_KIND_ACTUATOR, .has_kind = 1U,
+        .unit = "%", .has_min = 1U, .min = 0, .has_max = 1U, .max = 100,
+        .desc = "灯亮度：0=关，100=最亮",
+    },
+    { .plugin_id = 1U, .cap_id = 2U, .alias = "light.off", .exec = cap_light_on },  /* 工具名 = "1.2" */
 };
 ```
 
@@ -91,6 +103,9 @@ static const axk_ddcp_plugin_cap_t g_caps[] = {
 | `cap_id` | 0..255，插件内唯一 |
 | `alias` | 非空、≤23 字节、**可打印**（控制字符会被 `init` 拒绝） |
 | `exec` | 可为空（空表示原样回显，便于通路自测） |
+| 元数据（可选） | `kind`（`sensor`/`actuator`/`interaction`/`control`/`compute` 对应 `AXK_DDCP_TOOL_KIND_*`，需 `has_kind=1`）、`unit`（≤8 B，`NULL`=未知，`""`=已知无量纲）、`has_min`/`min`、`has_max`/`max`（int16；0 是合法值，必须用 `has_*` 表示给没给）、`desc`（≤48 B，`NULL`=未知）。`unit`/`desc` 为 UTF-8 可打印文本，禁止控制字符 |
+
+> v1.6 起 `axk_ddcp_plugin_cap_t` 多了上面的可选字段。**请用指定初始化器**（或写全旧式位置初始化的末尾零）；老的 `{ 1U, 1U, "light.on", fn }` 在 `-Wmissing-field-initializers` 下会告警。结构的零初始化就是“元数据全未知”，不会误报成 `actuator`/量程 0。
 
 ---
 
@@ -138,11 +153,12 @@ printf '%s\n' \
 期望输出（顺序一致）：
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"1.1","description":"light.on"},{"name":"1.2","description":"light.off"}]}}
+{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"1.1","description":"light.on","kind":"actuator","unit":"%","min":0,"max":100,"desc":"灯亮度：0=关，100=最亮"},{"name":"1.2","description":"light.off"}]}}
 {"jsonrpc":"2.0","id":2,"result":{"value":60}}
 ```
 
 **看到这两行就说明链路协议通了**，剩下的都是 UART 硬件问题。
+（注：上面是 v1.6 示例能力表；如果 `tools/list` 一页装不下，插件会自动返回 `nextCursor`，客户端需按 [`ddcp-mcp.md`](ddcp-mcp.md) §4.4.3 循环取完。若你仍用旧四字段能力表，应答就是不带元数据的老格式。）
 
 ---
 
@@ -160,6 +176,7 @@ printf '%s\n' \
 ## 7. 自测清单（交板前跑一遍）
 
 - [ ] `tools/list` 返回你和设备约定的工具名，条数对
+- [ ] v1.6：带元数据的工具在设备端显示 `kind/unit/min/max/desc` 与声明一致；没声明的显示“未知”（不是默认值）；多页时按 `nextCursor` 取完 8 条以内
 - [ ] `tools/call` **缺 `arguments.value`** → 回 `-32602`，且**不执行**动作
 - [ ] `value` 越界（如 40000、-40000）→ 回 `-32602`
 - [ ] 显式 `value: 0` → 正常执行（关断语义）
@@ -181,7 +198,7 @@ printf '%s\n' \
 #define DDCP_CJSON_DIR  "/path/to/your/cjson"
 ```
 
-插件参考实现会自动改用 cJSON 解析/组装，**行为与零分配后端逐字节一致**（有等价用例守着），
+插件参考实现会自动改用 cJSON 组装应答；请求校验/字段提取两种配置都走同一份零分配 `axk_ddcp_parse_diag`，**行为与零分配后端逐字节一致**（有等价用例守着），
 你不用改业务代码。代价是每条报文多几百字节堆分配，建议配静态池。
 
 ---

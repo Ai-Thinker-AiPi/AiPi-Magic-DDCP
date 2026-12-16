@@ -1,5 +1,52 @@
 # 变更记录
 
+## v1.6.0 — 2026-12-16
+
+按 AiPi-OS `docs/ddcp-metadata-change-requirement.md` 的**方案 B** 定稿并实现：
+`tools/list` 工具项可选元数据 + `serverInfo` 解析 + 分页（不新增 describe 方法，不改 `tools/call`）。
+
+- **工具项新增 5 个可选字段**：`kind`（`sensor`/`actuator`/`interaction`/`control`/`compute`
+  ↔ `AXK_DDCP_TOOL_KIND_*` 0..4）、`unit`（UTF-8 ≤8 B）、`min`/`max`（int16，各有 presence）、
+  `desc`（UTF-8 ≤48 B）。缺字段 = 未知（`has_*=0`；kind=0xFF 或 has_kind=0），不得猜默认值。
+- **非法元数据容错**：未知 kind、超长/含禁止字符的 unit/desc、类型错、越界 min/max 只把该字段置未知，
+  工具保留；每出现一次计 `meta_invalid`。`min>max` 整段量程未知（两标志清零，计 1 次）。`name`/`description`
+  旧校验不变。unit/desc 按 UTF-8 传输、按字节计上限（**禁控制字符字节 0x00–0x1F、0x7F**；不额外校验 UTF-8 良构性；引号/反斜杠允许并按 JSON 转义）；
+  这是行宽保证——禁用后最坏合法工具 + 8 B 游标实测 342 B < 512 B。
+- **分页（不改行限）**：`AXK_DDCP_LINE_MAX` 仍 **512 B**，`axk_ddcp_framer_t` 仍 524 B。
+  新增 `tools/list` 请求 `params.cursor`（1..8 B 可见 ASCII 不透明 token）与响应 `result.nextCursor`
+  （没有下一页时省略；null/空串也接受为结束）。每页 ≤8 条，参考插件按行宽动态装满（至少 1 条）；
+  老插件/老格式/无 nextCursor 响应仍合法，最多 8 页（`axk_ddcp_tools_iter_*` 防重复/超页数死循环）；
+  重试要求同 id 同 cursor；非法 cursor 回 `-32602`。
+- **新 API**：`axk_ddcp_parse_tools_page()`（带 `meta_invalid`/`has_next`/`next_cursor` 的页摘要）、
+  `axk_ddcp_build_tools_page()`、`axk_ddcp_build_tools_list_request()`、`axk_ddcp_tool_kind_name()`、
+  `axk_ddcp_utf8_clip()`、`axk_ddcp_tools_iter_init/cursor/advance()`；
+  `axk_ddcp_tool_t` 增 `kind`/`has_kind`/`has_unit`/`has_min`/`has_max`/`has_desc`/`min`/`max`/`unit[]`/`desc[]`；
+  `axk_ddcp_plugin_cap_t` 增 `kind`/`has_kind`/`has_min`/`has_max`/`unit`/`desc`/`min`/`max`
+  （零初始化 = 未知；`unit=NULL` 未知、`""`=已知空串）。旧 `parse_tools()`/`parse_tools_ex()` 签名不变，
+  也填元数据并继续忽略 nextCursor。
+- **`serverInfo`**：`initialize` result 的 `serverInfo.name/version` 解析进 `axk_ddcp_msg_t`
+  （`server_name[]`/`server_version[]` 各 ≤24 B + `has_server_name`/`has_server_version`）；
+  缺字段/非字符串/超 24 B → 未知且不判整条失败。构造端 name/version 都按 UTF-8 边界截到 24 B
+  （version 上限由 12 改为 24）；cJSON 后端同步。
+- **转义与后端等价**：JSON 字符串控制字符改为与 cJSON 一致的 `\b \f \n \r \t` / `\u00xx`
+  （零分配后端原先把控制字符写成空格；alias 仍在 plugin init 拒绝控制字符）。两个后端的
+  tools 页（元数据 + nextCursor）与 initialize（含 serverInfo 截断/转义）逐字节一致，
+  `tests/test_cjson.c` 守护。v1.6 起插件参考实现在 cJSON 配置下的**请求校验/字段提取也统一走
+  零分配 `axk_ddcp_parse_diag()`**（cJSON 树只用于组装；`axk_ddcp_cjson_to_msg()` 保留但受
+  DOM 无长度信息限制，不作一致性基准）——避免内嵌 `\u0000`/代理对转义造成两配置分叉。
+- **硬限**：`axk_ddcp_build_tools_page()`（及 cJSON 版）在最终长度 >512 B 时返回 `AXK_ERROR`
+  （即使调用方 cap 给得更大）——公开 builder 同样不许产出超限行。
+- **兼容性（必须重新编译）**：`axk_ddcp_msg_t`、`axk_ddcp_tool_t`、`axk_ddcp_plugin_cap_t`
+  布局扩大，旧 `.o`/旧 `sizeof` 不能与新库混用；插件位置初始化器需改用指定初始化器或补零
+  （否则 `-Wmissing-field-initializers` 在严格告警下失败）。版本仍按需求约定为 **v1.6.0**（常规
+  MINOR 承诺不适用于本次结构体扩展；`docs/contributing.md` 已注明例外）。
+- **内存（RV32/ILP32）**：`axk_ddcp_msg_t` 100 → **164 B**；`axk_ddcp_tool_t` 26 → **94 B**
+  （设备侧 `tools[8]` +544 B；消费方需重算 transport 结构体）；零堆分配，行缓冲不变。
+- **文档/测试**：`docs/ddcp-mcp.md` §4.4/§4.5 写定字段表、取值、转义、容错、分页与兼容口径；
+  插件指南/quickstart/contributing 同步；`plugin/example_light/main.c` 给出带全部元数据的声明示例。
+  新增用例覆盖 §3 的 7 类验收（全字段 8 条分页、老格式、混合、边界、非法元数据、畸形分页、serverInfo），
+  默认后端 2/2、cJSON 后端 3/3 通过。
+
 ## v1.5.1 — 2026-12-11
 
 - 新增 `docs/plugin-quickstart.md`：15 分钟跑通第一条 `tools/call`（拷文件 → 两个端口函数 →
