@@ -80,6 +80,21 @@
  *         带 inputSchema 时按行长实际能装 4 项左右。超过上限的条目计入 dropped。 */
 #define AXK_DDCP_TOOLS_MAX      8U
 
+/** @brief 工具元数据 `unit` 最大字节数（UTF-8 解码后，不含结尾零） */
+#define AXK_DDCP_UNIT_MAX       8U
+
+/** @brief 工具元数据 `desc` 最大字节数（UTF-8 解码后，不含结尾零） */
+#define AXK_DDCP_DESC_MAX       48U
+
+/** @brief serverInfo.name / serverInfo.version 各自最大字节数（UTF-8 解码后，不含结尾零） */
+#define AXK_DDCP_SERVER_INFO_MAX 24U
+
+/** @brief tools/list 分页游标最大字节数（可见 ASCII，不含结尾零） */
+#define AXK_DDCP_CURSOR_MAX     8U
+
+/** @brief 一次 tools/list 枚举客户端最多翻的页数（每页至少 1 条工具，共最多 8 条） */
+#define AXK_DDCP_TOOLS_PAGES_MAX AXK_DDCP_TOOLS_MAX
+
 /** @brief 方法名：握手 */
 #define AXK_DDCP_M_INITIALIZE       "initialize"
 
@@ -167,6 +182,12 @@ typedef struct axk_ddcp_msg {
     uint8_t         has_error_code;             /**< 1 表示 error 报文带标准 code 字段 */
     int32_t         error_code;                 /**< JSON-RPC 错误码；非错误报文为 0 */
     char            text[AXK_DDCP_TEXT_MAX];    /**< 错误消息或工具/事件名 */
+    char            server_name[AXK_DDCP_SERVER_INFO_MAX + 1U];    /**< initialize result.serverInfo.name（仅 has_server_name=1 时有效） */
+    char            server_version[AXK_DDCP_SERVER_INFO_MAX + 1U]; /**< initialize result.serverInfo.version（仅 has_server_version=1 时有效） */
+    char            cursor[AXK_DDCP_CURSOR_MAX + 1U];               /**< tools/list 请求 params.cursor（仅 has_cursor=1 时有效） */
+    uint8_t         has_server_name;            /**< 1 表示 serverInfo.name 给出且合法（≤24 字节） */
+    uint8_t         has_server_version;         /**< 1 表示 serverInfo.version 给出且合法（≤24 字节） */
+    uint8_t         has_cursor;                 /**< 1 表示请求带合法的 params.cursor */
 } axk_ddcp_msg_t;
 
 /**
@@ -306,12 +327,45 @@ int32_t axk_ddcp_build_call(char *out, uint32_t cap, uint16_t id, uint8_t plugin
 int32_t axk_ddcp_build_initialize(char *out, uint32_t cap, uint16_t id, uint32_t *out_len);
 
 /**
- * @brief tools/list 响应中的一条能力
+ * @brief tools/list 工具项的能力类别（数值与内核 axk_cap_kind_t 的 0..4 对齐）
+ */
+typedef enum axk_ddcp_tool_kind {
+    AXK_DDCP_TOOL_KIND_SENSOR      = 0,     /**< sensor */
+    AXK_DDCP_TOOL_KIND_ACTUATOR    = 1,     /**< actuator */
+    AXK_DDCP_TOOL_KIND_INTERACTION = 2,     /**< interaction */
+    AXK_DDCP_TOOL_KIND_CONTROL     = 3,     /**< control */
+    AXK_DDCP_TOOL_KIND_COMPUTE     = 4,     /**< compute */
+    AXK_DDCP_TOOL_KIND_UNKNOWN     = 0xFF   /**< 未知（线上缺省或非法；不得当作 actuator） */
+} axk_ddcp_tool_kind_t;
+
+/**
+ * @brief 取工具类别在协议里的字符串名（"sensor" .. "compute"）
+ *
+ * @param[in] kind AXK_DDCP_TOOL_KIND_* 0..4
+ * @return    const char * 名字；未知值返回 NULL
+ */
+const char *axk_ddcp_tool_kind_name(uint8_t kind);
+
+/**
+ * @brief tools/list 响应中的一条能力（含可选元数据）
+ *
+ * @note  `has_*` 是权威的 presence 标志：0 = 线上缺字段或值非法（未知），不得用默认值猜。
+ *        字符串字段已按 JSON 规则解码（含 UTF-8），以 NUL 结尾。
  */
 typedef struct axk_ddcp_tool {
     uint8_t plugin_id;                  /**< 由工具名 "p.c" 解析出的插件编号 */
     uint8_t cap_id;                     /**< 由工具名 "p.c" 解析出的能力编号 */
     char    name[AXK_CAP_NAME_LEN];     /**< description 作别名，≤23 字节 */
+    uint8_t kind;                       /**< 0..4 = AXK_DDCP_TOOL_KIND_*；未知为 0xFF */
+    uint8_t has_kind;                   /**< 1 表示 kind 给出且是合法枚举 */
+    uint8_t has_unit;                   /**< 1 表示 unit 给出且 ≤8 字节（空串也算已给出） */
+    uint8_t has_min;                    /**< 1 表示 min 给出且合法（且不与 max 矛盾） */
+    uint8_t has_max;                    /**< 1 表示 max 给出且合法（且不与 min 矛盾） */
+    uint8_t has_desc;                   /**< 1 表示 desc 给出且 ≤48 字节 */
+    int16_t min;                        /**< 量程下界（has_min=1 时有效） */
+    int16_t max;                        /**< 量程上界（has_max=1 时有效） */
+    char    unit[AXK_DDCP_UNIT_MAX + 1U]; /**< 单位文本（has_unit=1 时有效，NUL 结尾） */
+    char    desc[AXK_DDCP_DESC_MAX + 1U]; /**< 具体说明（has_desc=1 时有效，NUL 结尾） */
 } axk_ddcp_tool_t;
 
 /**
@@ -330,6 +384,9 @@ typedef struct axk_ddcp_tool {
  *        不因此把整条报文判失败（一条坏条目不该毁掉整次枚举）。
  *        需要区分"坏条目"与"容量不足"时用 `axk_ddcp_parse_tools_ex()`。
  */
+int32_t axk_ddcp_parse_tools(const char *line, uint32_t len, axk_ddcp_tool_t *out, uint32_t max,
+                             uint32_t *count, uint32_t *dropped);
+
 /** @brief 解析失败的原因（供插件决定回哪个错误码） */
 typedef enum axk_ddcp_why {
     AXK_DDCP_WHY_NONE = 0,      /**< 解析成功 */
@@ -350,9 +407,6 @@ typedef enum axk_ddcp_why {
  */
 int32_t axk_ddcp_parse_diag(const char *line, uint32_t len, axk_ddcp_msg_t *msg, axk_ddcp_why_t *why);
 
-int32_t axk_ddcp_parse_tools(const char *line, uint32_t len, axk_ddcp_tool_t *out, uint32_t max,
-                             uint32_t *count, uint32_t *dropped);
-
 /**
  * @brief 解析 tools/list 响应（区分丢弃原因）
  *
@@ -369,6 +423,99 @@ int32_t axk_ddcp_parse_tools(const char *line, uint32_t len, axk_ddcp_tool_t *ou
  */
 int32_t axk_ddcp_parse_tools_ex(const char *line, uint32_t len, axk_ddcp_tool_t *out, uint32_t max,
                                 uint32_t *count, uint32_t *bad_items, uint32_t *overflow);
+
+/**
+ * @brief tools/list 一页的解析摘要（分页与计数）
+ */
+typedef struct axk_ddcp_tools_page {
+    uint32_t count;         /**< 成功写入 out 的条数 */
+    uint32_t bad_items;     /**< 因 name / description 非法被丢弃的条目数 */
+    uint32_t overflow;      /**< 合法但超出 out 容量的条目数 */
+    uint32_t meta_invalid;  /**< 被忽略的非法元数据字段次数（min>max 计 1 次；不丢工具） */
+    uint8_t  has_next;      /**< 1 表示响应带非空 nextCursor，应继续翻页 */
+    char     next_cursor[AXK_DDCP_CURSOR_MAX + 1U]; /**< 下一页游标；has_next=0 时为空串 */
+} axk_ddcp_tools_page_t;
+
+/**
+ * @brief 解析 tools/list 响应的一页（工具 + 元数据 + nextCursor）
+ *
+ * @param[in]  line  报文正文，不可为空
+ * @param[in]  len   字节数，1..AXK_DDCP_LINE_MAX
+ * @param[out] out   工具数组，不可为空；最多写 max 条
+ * @param[in]  max   out 容量，必须不为 0
+ * @param[out] page  页摘要，不可为空；进入时清零，成功时填写
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 参数非法、结构非法或 nextCursor 畸形
+ * @note  元数据字段非法（未知 kind、超长 unit/desc、越界/非整数 min/max、min>max 等）只把
+ *        该字段置为未知并累加 page->meta_invalid，**不丢弃工具**。
+ *        nextCursor 缺省 / null / 空串 → has_next=0；非空必须是 1..AXK_DDCP_CURSOR_MAX 字节的
+ *        可见 ASCII（0x21..0x7E），否则整页解析失败（AXK_ERROR，摘要清零）。
+ *        旧接口 `axk_ddcp_parse_tools*()` 语义不变（忽略 nextCursor、返回同样的计数字段）。
+ */
+int32_t axk_ddcp_parse_tools_page(const char *line, uint32_t len, axk_ddcp_tool_t *out, uint32_t max,
+                                  axk_ddcp_tools_page_t *page);
+
+/**
+ * @brief tools/list 客户端翻页状态（带页数上限，防游标死循环）
+ */
+typedef struct axk_ddcp_tools_iter {
+    char    cursor[AXK_DDCP_CURSOR_MAX + 1U]; /**< 当前游标；首页为空串 */
+    uint8_t has_cursor; /**< 0 = 首页（请求不带 cursor）；1 = 带 cursor */
+    uint8_t pages;      /**< 已经 advance 过的页数 */
+    uint8_t done;       /**< 1 = 已收到没有下一页的一页 */
+} axk_ddcp_tools_iter_t;
+
+/**
+ * @brief 初始化翻页状态（首页，不带 cursor）
+ *
+ * @param[out] it 状态，不可为空
+ * @return     int32_t AXK_OK；AXK_ERROR 参数为空
+ */
+int32_t axk_ddcp_tools_iter_init(axk_ddcp_tools_iter_t *it);
+
+/**
+ * @brief 取本次 tools/list 请求要带的 cursor
+ *
+ * @param[in] it 翻页状态，可为空
+ * @return    const char * NULL = 首页（builder 请传 NULL）；非空 = 应原样回传的游标
+ * @note  也接受 `it == NULL`（等同首页），便于调用方把空指针直接传给 builder。
+ */
+const char *axk_ddcp_tools_iter_cursor(const axk_ddcp_tools_iter_t *it);
+
+/**
+ * @brief 用一页解析结果推进翻页状态（并拒绝重复游标/超页数）
+ *
+ * @param[in,out] it   翻页状态，不可为空
+ * @param[in]     page 刚解析出的一页，不可为空
+ * @return        int32_t AXK_OK 继续（it->done=1 时不再请求）；AXK_ERROR 分页非法，必须停止枚举
+ * @note  调用顺序：iter_init → (build_tools_list_request(iter_cursor) → parse_tools_page →
+ *        iter_advance) 循环。任何 AXK_ERROR 都表示响应分页非法（游标为空/重复/超上限等），
+ *        调用方不得重试该游标，避免死循环。多步游标环由页数上限
+ *        `AXK_DDCP_TOOLS_PAGES_MAX`（=8）兜底。
+ */
+int32_t axk_ddcp_tools_iter_advance(axk_ddcp_tools_iter_t *it, const axk_ddcp_tools_page_t *page);
+
+/**
+ * @brief 取字符串的 UTF-8 边界截断长度（不超过 max_bytes，且不劈开多字节字符）
+ *
+ * @param[in] text       以 NUL 结尾的字符串，可为空（空返回 0）
+ * @param[in] max_bytes  最多允许的字节数
+ * @return    uint32_t   可安全复制的字节数（≤max_bytes）
+ */
+uint32_t axk_ddcp_utf8_clip(const char *text, uint32_t max_bytes);
+
+/**
+ * @brief 组装 tools/list 请求（兼容旧版无参请求；支持 cursor 翻页）
+ *
+ * @param[out] out      输出缓冲，不可为空
+ * @param[in]  cap      缓冲长度
+ * @param[in]  id       请求编号
+ * @param[in]  cursor   分页游标；NULL 或空串 = 首页（输出与旧版 build_request 完全一致）
+ * @param[out] out_len  实际字节数，不可为空
+ * @return     int32_t  AXK_OK；AXK_ERROR 参数非法、游标非法或缓冲不足
+ * @note 游标是 1..AXK_DDCP_CURSOR_MAX 字节的可见 ASCII（0x21..0x7E），按 JSON 规则转义。
+ */
+int32_t axk_ddcp_build_tools_list_request(char *out, uint32_t cap, uint16_t id, const char *cursor,
+                                          uint32_t *out_len);
 
 /**
  * @brief 组装成功应答（紧凑档：只带 result.value）
@@ -413,6 +560,26 @@ int32_t axk_ddcp_build_tools(char *out, uint32_t cap, uint16_t id, const axk_ddc
                              uint32_t n, uint32_t *out_len);
 
 /**
+ * @brief 组装 tools/list 应答的一页（带元数据；可选 nextCursor）
+ *
+ * @param[out] out         输出缓冲，不可为空
+ * @param[in]  cap         缓冲容量
+ * @param[in]  id          请求 id
+ * @param[in]  tools       这一页的工具数组，不可为空
+ * @param[in]  n           本页条数，1..AXK_DDCP_TOOLS_MAX
+ * @param[in]  next_cursor 下一页游标；NULL/空串 = 最后一页（不带 nextCursor）
+ * @param[out] out_len     输出长度，不可为空
+ * @return     int32_t     AXK_OK；AXK_ERROR 参数非法、游标非法或缓冲不足
+ * @note 每条工具字段顺序：name, description[, kind][, unit][, min][, max][, desc]；
+ *       result 的 keys 顺序为 tools[, nextCursor]。`has_*` 为 0 的字段不输出；
+ *       非法的元数据值（不认识的 kind、超长字符串、含控制字符、min>max）在该条输出中被省略（视为未知）。
+ *       **最终行必须 ≤AXK_DDCP_LINE_MAX（512 B）**：即使 cap 给得更大，超过也返回 AXK_ERROR
+ *       （不会产出超限行）。调用方要装多条时请按页切片/重试较小 n，或使用参考插件的自动分页。
+ */
+int32_t axk_ddcp_build_tools_page(char *out, uint32_t cap, uint16_t id, const axk_ddcp_tool_t *tools,
+                                  uint32_t n, const char *next_cursor, uint32_t *out_len);
+
+/**
  * @brief 组装 ping 应答（空 result）
  *
  * @param[out] out     输出缓冲，不可为空
@@ -444,7 +611,7 @@ int32_t axk_ddcp_build_event(char *out, uint32_t cap, uint8_t plugin_id, uint8_t
  * @param[in]  cap         缓冲容量，必须 > 0
  * @param[in]  id          请求 id
  * @param[in]  server_name 服务名（≤24 字节），可为空
- * @param[in]  server_ver  版本串（≤12 字节），可为空
+ * @param[in]  server_ver  版本串（≤24 字节），可为空（默认 "1.0.0"）
  * @param[out] out_len     输出长度，不可为空
  * @return     int32_t     AXK_OK 成功；AXK_ERROR 参数非法或缓冲不足
  * @note 固定回 protocolVersion="2025-06-18"、capabilities.tools={}；超长字段截断。

@@ -924,6 +924,683 @@ int main(void)
         check((count == 0U) && (dropped == 0U), "参数错误时出参必须清零");
     }
 
+    /* 49. v1.6：tools/list 工具项的可选元数据（全部给出） */
+    {
+        static const char *const line =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"3.2\",\"description\":\"light.on\","
+            "\"kind\":\"actuator\",\"unit\":\"%\",\"min\":0,\"max\":100,"
+            "\"desc\":\"灯亮度：0=关，100=最亮\"}]}}";
+        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+        axk_ddcp_tools_page_t page;
+        uint32_t cnt = 0U, bad = 9U, ovf = 9U;
+
+        check(axk_ddcp_parse_tools_page(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
+              "全字段元数据的 tools/list 应解析成功");
+        check((page.count == 1U) && (page.bad_items == 0U) && (page.overflow == 0U) && (page.meta_invalid == 0U),
+              "全字段条目不丢工具、不产生非法元数据计数");
+        check((page.has_next == 0U) && (page.next_cursor[0] == '\0'), "无 nextCursor 应为最后一页");
+        check((tools[0].plugin_id == 3U) && (tools[0].cap_id == 2U), "主键应为 (3,2)");
+        check(strcmp(tools[0].name, "light.on") == 0, "别名应保留");
+        check((tools[0].has_kind == 1U) && (tools[0].kind == AXK_DDCP_TOOL_KIND_ACTUATOR), "kind=actuator");
+        check((tools[0].has_unit == 1U) && (strcmp(tools[0].unit, "%") == 0), "unit 应为 %");
+        check((tools[0].has_min == 1U) && (tools[0].min == 0), "min 应为 0 且 has_min=1");
+        check((tools[0].has_max == 1U) && (tools[0].max == 100), "max 应为 100 且 has_max=1");
+        check((tools[0].has_desc == 1U) && (strcmp(tools[0].desc, "灯亮度：0=关，100=最亮") == 0),
+              "desc 应还原 UTF-8 文本");
+        check(strcmp(axk_ddcp_tool_kind_name(AXK_DDCP_TOOL_KIND_ACTUATOR), "actuator") == 0,
+              "kind_name(actuator)");
+        check(axk_ddcp_tool_kind_name(AXK_DDCP_TOOL_KIND_UNKNOWN) == NULL, "未知 kind 应无名字");
+
+        /* 旧入口签名不变，同样把新字段填进 axk_ddcp_tool_t */
+        (void)memset(tools, 0, sizeof(tools));
+        check(axk_ddcp_parse_tools_ex(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &cnt, &bad, &ovf)
+                  == AXK_OK,
+              "旧 parse_tools_ex 应继续成功");
+        check((cnt == 1U) && (bad == 0U) && (ovf == 0U), "旧入口计数不变");
+        check((tools[0].has_kind == 1U) && (tools[0].has_desc == 1U) && (tools[0].max == 100),
+              "旧入口也应带出元数据");
+    }
+
+    /* 50. v1.6：老格式（仅 name+description，8 条，≤512 B）照旧可用，元数据全未知 */
+    {
+        char line[600];
+        char dflags[8];
+        uint32_t off;
+        uint32_t i;
+        int n;
+        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+        axk_ddcp_tools_page_t page;
+
+        n = snprintf(line, sizeof(line), "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[");
+        check(n > 0, "老格式行长构造");
+        off = (uint32_t)n;
+        for (i = 0U; i < 8U; i++) {
+            n = snprintf(line + off, sizeof(line) - (size_t)off,
+                         "%s{\"name\":\"1.%u\",\"description\":\"a\"}", (i == 0U) ? "" : ",", (unsigned)i);
+            check(n > 0, "老格式条目构造");
+            off += (uint32_t)n;
+        }
+        n = snprintf(line + off, sizeof(line) - (size_t)off, "]}}");
+        check(n > 0, "老格式结尾构造");
+        off += (uint32_t)n;
+        check(off <= (uint32_t)AXK_DDCP_LINE_MAX, "老格式 8 条应 ≤512 B");
+        check(axk_ddcp_parse_tools_page(line, off, tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
+              "老格式 8 条应 AXK_OK");
+        check((page.count == 8U) && (page.bad_items == 0U) && (page.overflow == 0U) && (page.meta_invalid == 0U),
+              "老格式 8 条全部登记、无丢弃");
+        check((page.has_next == 0U) && (page.next_cursor[0] == '\0'), "老格式无下一页");
+        (void)memset(dflags, 0, sizeof(dflags));
+        for (i = 0U; i < 8U; i++) {
+            if ((tools[i].has_kind != 0U) || (tools[i].has_unit != 0U) || (tools[i].has_min != 0U) ||
+                (tools[i].has_max != 0U) || (tools[i].has_desc != 0U)) {
+                dflags[i] = 1;
+            }
+            check(tools[i].kind == AXK_DDCP_TOOL_KIND_UNKNOWN, "老格式 kind 应为未知 0xFF");
+            check((tools[i].unit[0] == '\0') && (tools[i].desc[0] == '\0'), "老格式字符串元数据应为空");
+            check((tools[i].min == 0) && (tools[i].max == 0), "老格式量程不应被猜成 0（仅标志=0）");
+        }
+        check((dflags[0] | dflags[1] | dflags[2] | dflags[3] | dflags[4] | dflags[5] | dflags[6] | dflags[7]) == 0,
+              "老格式所有 presence 标志应为 0");
+    }
+
+    /* 51. v1.6：混合元数据（部分有 kind、部分有量程、部分全无） */
+    {
+        static const char *const line =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
+            "{\"name\":\"1.1\",\"description\":\"a\",\"kind\":\"sensor\"},"
+            "{\"name\":\"1.2\",\"description\":\"b\",\"min\":-5,\"max\":5},"
+            "{\"name\":\"1.3\",\"description\":\"c\",\"unit\":\"\\u00b0C\"},"
+            "{\"name\":\"1.4\",\"description\":\"d\"},"
+            "{\"name\":\"1.5\",\"description\":\"e\",\"desc\":\"温度\"},"
+            "{\"name\":\"1.6\",\"description\":\"f\",\"min\":7}]}}";
+        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+        axk_ddcp_tools_page_t page;
+
+        check(axk_ddcp_parse_tools_page(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
+              "混合元数据应解析成功");
+        check((page.count == 6U) && (page.meta_invalid == 0U), "混合元数据 6 条均合法");
+        check((tools[0].has_kind == 1U) && (tools[0].kind == AXK_DDCP_TOOL_KIND_SENSOR) &&
+              (tools[0].has_unit == 0U) && (tools[0].has_min == 0U) && (tools[0].has_max == 0U) &&
+              (tools[0].has_desc == 0U), "1.1 只有 kind");
+        check((tools[1].has_kind == 0U) && (tools[1].kind == AXK_DDCP_TOOL_KIND_UNKNOWN) &&
+              (tools[1].has_min == 1U) && (tools[1].min == -5) &&
+              (tools[1].has_max == 1U) && (tools[1].max == 5) &&
+              (tools[1].has_unit == 0U) && (tools[1].has_desc == 0U), "1.2 只有量程");
+        check((tools[2].has_unit == 1U) && (strcmp(tools[2].unit, "\xC2\xB0" "C") == 0) &&
+              (tools[2].has_kind == 0U) && (tools[2].has_min == 0U) && (tools[2].has_max == 0U) &&
+              (tools[2].has_desc == 0U), "1.3 只有 unit（°C 多字节）");
+        check((tools[3].has_kind == 0U) && (tools[3].has_unit == 0U) && (tools[3].has_min == 0U) &&
+              (tools[3].has_max == 0U) && (tools[3].has_desc == 0U), "1.4 全未知");
+        check((tools[4].has_desc == 1U) && (strcmp(tools[4].desc, "温度") == 0) &&
+              (tools[4].has_kind == 0U) && (tools[4].has_unit == 0U) && (tools[4].has_min == 0U) &&
+              (tools[4].has_max == 0U), "1.5 只有 desc");
+        check((tools[5].has_min == 1U) && (tools[5].min == 7) && (tools[5].has_max == 0U) &&
+              (tools[5].has_kind == 0U) && (tools[5].has_unit == 0U) && (tools[5].has_desc == 0U),
+              "1.6 只给 min：min 已知、max 未知");
+    }
+
+    /* 52. v1.6 边界：desc 满 48 B、unit 满 8 B（多字节）、极值量程、min==max */
+    {
+        static char line[600];
+        char d48[AXK_DDCP_DESC_MAX + 1U];
+        int n;
+        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+        axk_ddcp_tools_page_t page;
+
+        (void)memset(d48, 'd', (size_t)AXK_DDCP_DESC_MAX);
+        d48[AXK_DDCP_DESC_MAX] = '\0';
+        n = snprintf(line, sizeof(line),
+                     "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
+                     "{\"name\":\"2.1\",\"description\":\"x\",\"kind\":\"compute\","
+                     "\"unit\":\"\\u00b0C12345\",\"min\":-32768,\"max\":32767,\"desc\":\"%s\"},"
+                     "{\"name\":\"2.2\",\"description\":\"y\",\"min\":5,\"max\":5}]}}", d48);
+        check((n > 0) && ((uint32_t)n <= (uint32_t)AXK_DDCP_LINE_MAX), "边界用例行应 ≤512 B");
+        check(axk_ddcp_parse_tools_page(line, (uint32_t)n, tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
+              "边界值应被接受");
+        check((page.count == 2U) && (page.meta_invalid == 0U) && (page.bad_items == 0U), "边界值全部合法");
+        check((tools[0].has_desc == 1U) && (strlen(tools[0].desc) == AXK_DDCP_DESC_MAX) &&
+              (strcmp(tools[0].desc, d48) == 0), "desc 满 48 B 应完整保留");
+        check((tools[0].has_unit == 1U) && (strlen(tools[0].unit) == AXK_DDCP_UNIT_MAX) &&
+              (strcmp(tools[0].unit, "\xC2\xB0" "C12345") == 0), "unit 满 8 B（含 ° 多字节）应完整保留");
+        check((tools[0].has_kind == 1U) && (tools[0].kind == AXK_DDCP_TOOL_KIND_COMPUTE), "kind=compute");
+        check((tools[0].has_min == 1U) && (tools[0].min == -32768) &&
+              (tools[0].has_max == 1U) && (tools[0].max == 32767), "int16 极值量程");
+        check((tools[1].has_min == 1U) && (tools[1].has_max == 1U) &&
+              (tools[1].min == 5) && (tools[1].max == 5), "min==max 合法");
+    }
+
+    /* 52b. v1.6 非法元数据：只置未知并计 meta_invalid，不丢工具 */
+    {
+        static char line[600];
+        char d49[AXK_DDCP_DESC_MAX + 2U];
+        int n;
+        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+        axk_ddcp_tools_page_t page;
+
+        (void)memset(d49, 'e', (size_t)AXK_DDCP_DESC_MAX + 1U);
+        d49[AXK_DDCP_DESC_MAX + 1U] = '\0';
+        n = snprintf(line, sizeof(line),
+                     "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
+                     "{\"name\":\"3.1\",\"description\":\"ok\",\"kind\":\"gauge\",\"unit\":\"123456789\","
+                     "\"min\":32767,\"max\":-32768,\"desc\":\"%s\"},"
+                     "{\"name\":\"3.2\",\"description\":\"ok2\",\"kind\":5,\"unit\":[\"x\"],"
+                     "\"min\":\"5\",\"max\":40000,\"desc\":true}]}}", d49);
+        check((n > 0) && ((uint32_t)n <= (uint32_t)AXK_DDCP_LINE_MAX), "非法元数据用例行应 ≤512 B");
+        check(axk_ddcp_parse_tools_page(line, (uint32_t)n, tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
+              "非法元数据不得让整页失败");
+        check((page.count == 2U) && (page.bad_items == 0U) && (page.overflow == 0U), "两条工具都应保留");
+        check(page.meta_invalid == 9U, "非法元数据字段计数应为 4+5=9");
+        check((tools[0].has_kind == 0U) && (tools[0].kind == AXK_DDCP_TOOL_KIND_UNKNOWN) &&
+              (tools[0].has_unit == 0U) && (tools[0].has_min == 0U) && (tools[0].has_max == 0U) &&
+              (tools[0].has_desc == 0U), "3.1 非法字段全部按未知");
+        check(strcmp(tools[0].name, "ok") == 0 && tools[0].plugin_id == 3U && tools[0].cap_id == 1U,
+              "3.1 的 name/description 仍有效");
+        check((tools[1].has_kind == 0U) && (tools[1].has_unit == 0U) && (tools[1].has_min == 0U) &&
+              (tools[1].has_max == 0U) && (tools[1].has_desc == 0U), "3.2 类型/越界错全部按未知");
+        check(strcmp(tools[1].name, "ok2") == 0, "3.2 仍保留为工具");
+    }
+
+    /* 53. v1.6 转义：引号/反斜杠/控制字符按 JSON 规则编码，解析后逐字节还原 */
+    {
+        axk_ddcp_tool_t in;
+        axk_ddcp_tool_t out[1];
+        axk_ddcp_tools_page_t page;
+        char buf[AXK_DDCP_LINE_MAX + 1U];
+        uint32_t len = 0U;
+        static const char alias[] = "a\"b\\c";
+        static const char unit[] = "\"\\";
+        static const char desc[] = "中文\"x\\y/z";
+
+        (void)memset(&in, 0, sizeof(in));
+        in.plugin_id = 3U;
+        in.cap_id = 2U;
+        (void)strncpy(in.name, alias, sizeof(in.name) - 1U);
+        in.kind = (uint8_t)AXK_DDCP_TOOL_KIND_INTERACTION;
+        in.has_kind = 1U;
+        in.has_unit = 1U;
+        (void)memcpy(in.unit, unit, sizeof(unit));
+        in.has_min = 1U;
+        in.min = -32768;
+        in.has_max = 1U;
+        in.max = 32767;
+        in.has_desc = 1U;
+        (void)memcpy(in.desc, desc, sizeof(desc));
+
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 5U, &in, 1U, NULL, &len) == AXK_OK,
+              "含转义字符的工具应可组装");
+        check(len <= (uint32_t)AXK_DDCP_LINE_MAX, "组装结果行应 ≤512 B");
+        check((strstr(buf, "\\\"") != NULL) && (strstr(buf, "\\\\") != NULL),
+              "引号/反斜杠应按 JSON 规则转义");
+        check((memchr(buf, '\n', (size_t)len) == NULL) && (memchr(buf, 0x7F, (size_t)len) == NULL),
+              "编码后的行不得含裸控制字符");
+        check(axk_ddcp_parse_tools_page(buf, len, out, 1U, &page) == AXK_OK, "转义结果应可被解析还原");
+        check((page.count == 1U) && (page.meta_invalid == 0U), "转义条目应合法");
+        check(strcmp(out[0].name, alias) == 0, "别名转义还原");
+        check((out[0].has_unit == 1U) && (strcmp(out[0].unit, unit) == 0), "unit 转义还原");
+        check((out[0].has_desc == 1U) && (strcmp(out[0].desc, desc) == 0), "desc 转义还原（含引号/反斜杠）");
+        check((out[0].has_kind == 1U) && (out[0].kind == AXK_DDCP_TOOL_KIND_INTERACTION), "kind 还原");
+        check((out[0].min == -32768) && (out[0].max == 32767) &&
+              (out[0].has_min == 1U) && (out[0].has_max == 1U), "量程还原");
+    }
+
+    /* 53b. v1.6 元数据文本禁止控制字符（0x00..0x1F、0x7F）：该字段未知并计数，不丢工具 */
+    {
+        static const char *const line =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"3.1\",\"description\":\"x\","
+            "\"unit\":\"m\\t\",\"desc\":\"a\\u0001b\"}]}}";
+        axk_ddcp_tool_t tools[1];
+        axk_ddcp_tool_t in;
+        axk_ddcp_tools_page_t page;
+        char buf[600];
+        uint32_t len = 0U;
+
+        check(axk_ddcp_parse_tools_page(line, (uint32_t)strlen(line), tools, 1U, &page) == AXK_OK,
+              "含控制字符的元数据不应让整页失败");
+        check((page.count == 1U) && (page.bad_items == 0U) && (page.meta_invalid == 2U),
+              "控制字符字段各计 1 次 meta_invalid，工具保留");
+        check((tools[0].has_unit == 0U) && (tools[0].has_desc == 0U) && (tools[0].unit[0] == '\0') &&
+              (tools[0].desc[0] == '\0'), "含控制字符的 unit/desc 应按未知");
+
+        (void)memset(&in, 0, sizeof(in));
+        in.plugin_id = 3U;
+        in.cap_id = 1U;
+        (void)strncpy(in.name, "x", sizeof(in.name) - 1U);
+        in.has_unit = 1U;
+        (void)strcpy(in.unit, "m\t");
+        in.has_desc = 1U;
+        (void)strcpy(in.desc, "a\tb");
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 9U, &in, 1U, NULL, &len) == AXK_OK,
+              "构造端遇含控制字符元数据仍应成功（省略字段）");
+        check((strstr(buf, "\"unit\":") == NULL) && (strstr(buf, "\"desc\":") == NULL) &&
+              (strstr(buf, "\"description\":\"x\"") != NULL), "构造端应省略含控制字符的字段");
+        check((axk_ddcp_parse_tools_page(buf, len, tools, 1U, &page) == AXK_OK) &&
+              (page.count == 1U) && (page.meta_invalid == 0U) &&
+              (tools[0].has_unit == 0U) && (tools[0].has_desc == 0U), "省略后的行可正常解析为未知");
+    }
+
+    /* 54. v1.6 tools/list 请求：cursor 组装/回读，无 cursor 时与旧 build_request 字节一致 */
+    {
+        char a[256];
+        char b[256];
+        uint32_t la = 0U;
+        uint32_t lb = 0U;
+        axk_ddcp_msg_t msg;
+        axk_ddcp_why_t why = AXK_DDCP_WHY_NONE;
+        static const char *const bad_cur =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"cursor\":5}}";
+        static const char *const empty_cur =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{\"cursor\":\"\"}}";
+
+        check(axk_ddcp_build_tools_list_request(a, (uint32_t)sizeof(a), 7U, NULL, &la) == AXK_OK,
+              "无 cursor 的 tools/list 应成功");
+        check(axk_ddcp_build_request(b, (uint32_t)sizeof(b), 7U, AXK_DDCP_M_TOOLS_LIST, &lb) == AXK_OK,
+              "旧 build_request 应成功");
+        check((la == lb) && (strcmp(a, b) == 0), "无 cursor 输出应与旧 build_request 逐字节一致");
+        check((axk_ddcp_build_tools_list_request(a, (uint32_t)sizeof(a), 7U, "", &la) == AXK_OK) &&
+              (la == lb) && (strcmp(a, b) == 0), "空串 cursor 应等同首页");
+        check(axk_ddcp_build_tools_list_request(a, (uint32_t)sizeof(a), 9U, "a\"b\\c", &la) == AXK_OK,
+              "含引号/反斜杠的游标应可组装");
+        check((la <= (uint32_t)AXK_DDCP_LINE_MAX) && (strstr(a, "\"params\":{\"cursor\":") != NULL),
+              "游标应放进 params.cursor");
+        check((axk_ddcp_parse(a, la, &msg) == AXK_OK) && (msg.kind == AXK_DDCP_KIND_REQUEST) &&
+              (msg.id == 9U) && (strcmp(msg.method, AXK_DDCP_M_TOOLS_LIST) == 0) &&
+              (msg.has_cursor == 1U) && (strcmp(msg.cursor, "a\"b\\c") == 0),
+              "cursor 请求应可解析并还原");
+        check(axk_ddcp_build_tools_list_request(NULL, 64U, 1U, NULL, &la) == AXK_ERROR, "空输出缓冲应失败");
+        check(axk_ddcp_build_tools_list_request(b, (uint32_t)sizeof(b), 1U, "123456789", &lb) == AXK_ERROR,
+              "9 字节游标超限应拒绝");
+        check(axk_ddcp_build_tools_list_request(b, (uint32_t)sizeof(b), 1U, "a b", &lb) == AXK_ERROR,
+              "含空格游标应拒绝");
+        check(axk_ddcp_build_tools_list_request(b, (uint32_t)sizeof(b), 1U, "a\tb", &lb) == AXK_ERROR,
+              "含控制字符游标应拒绝");
+        check((axk_ddcp_parse_diag(bad_cur, (uint32_t)strlen(bad_cur), &msg, &why) == AXK_ERROR) &&
+              (why == AXK_DDCP_WHY_PARAMS), "cursor 非字符串应按参数错误（-32602）");
+        why = AXK_DDCP_WHY_NONE;
+        check((axk_ddcp_parse_diag(empty_cur, (uint32_t)strlen(empty_cur), &msg, &why) == AXK_ERROR) &&
+              (why == AXK_DDCP_WHY_PARAMS), "空串请求 cursor 非法应回 -32602");
+        check(axk_ddcp_parse_tools_page(NULL, 0U, NULL, 0U, NULL) == AXK_ERROR, "parse_tools_page 空参应失败");
+
+        {
+            static const char *const ok_line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+
+            why = AXK_DDCP_WHY_SYNTAX;
+            check((axk_ddcp_parse_diag(ok_line, (uint32_t)strlen(ok_line), &msg, &why) == AXK_OK) &&
+                  (why == AXK_DDCP_WHY_NONE), "解析成功时 why 必须为 WHY_NONE（v1.6 修旧的死分支）");
+        }
+    }
+
+    /* 55. v1.6 单页组装/解析：元数据字段顺序 + nextCursor */
+    {
+        axk_ddcp_tool_t tools[2];
+        axk_ddcp_tool_t out[2];
+        axk_ddcp_tools_page_t page;
+        char buf[600];
+        uint32_t len = 0U;
+        const char *p_desc;
+        const char *p_kind;
+        const char *p_unit;
+        const char *p_min;
+        const char *p_max;
+        const char *p_dsc;
+
+        (void)memset(tools, 0, sizeof(tools));
+        tools[0].plugin_id = 1U;
+        tools[0].cap_id = 1U;
+        (void)strncpy(tools[0].name, "radar.person", sizeof(tools[0].name) - 1U);
+        tools[0].kind = (uint8_t)AXK_DDCP_TOOL_KIND_SENSOR;
+        tools[0].has_kind = 1U;
+        tools[0].has_unit = 1U;
+        (void)strncpy(tools[0].unit, "mA", sizeof(tools[0].unit) - 1U);
+        tools[0].has_min = 1U;
+        tools[0].min = -32768;
+        tools[0].has_max = 1U;
+        tools[0].max = 32767;
+        tools[0].has_desc = 1U;
+        (void)strncpy(tools[0].desc, "距离", sizeof(tools[0].desc) - 1U);
+        tools[1].plugin_id = 1U;
+        tools[1].cap_id = 2U;
+        (void)strncpy(tools[1].name, "radar.distance", sizeof(tools[1].name) - 1U);
+        tools[1].kind = (uint8_t)AXK_DDCP_TOOL_KIND_COMPUTE;
+        tools[1].has_kind = 1U;
+
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 9U, tools, 2U, "2", &len) == AXK_OK,
+              "带元数据与 nextCursor 的单页应组装成功");
+        check(len <= (uint32_t)AXK_DDCP_LINE_MAX, "单页行应 ≤512 B");
+        check(strstr(buf, "\"nextCursor\":\"2\"") != NULL, "result 应带 nextCursor");
+        p_desc = strstr(buf, "\"description\":\"radar.person\"");
+        p_kind = strstr(buf, "\"kind\":\"sensor\"");
+        p_unit = strstr(buf, "\"unit\":\"mA\"");
+        p_min = strstr(buf, "\"min\":-32768");
+        p_max = strstr(buf, "\"max\":32767");
+        p_dsc = strstr(buf, "\"desc\":\"距离\"");
+        check((p_desc != NULL) && (p_kind != NULL) && (p_unit != NULL) && (p_min != NULL) &&
+              (p_max != NULL) && (p_dsc != NULL), "全部元数据字段都应出现在 wire 上");
+        check((p_desc < p_kind) && (p_kind < p_unit) && (p_unit < p_min) &&
+              (p_min < p_max) && (p_max < p_dsc), "字段顺序应为 description,kind,unit,min,max,desc");
+
+        check(axk_ddcp_parse_tools_page(buf, len, out, 2U, &page) == AXK_OK, "单页应可解析");
+        check((page.count == 2U) && (page.has_next == 1U) && (strcmp(page.next_cursor, "2") == 0) &&
+              (page.meta_invalid == 0U), "单页摘要应正确");
+        check((out[0].has_kind == 1U) && (out[0].kind == AXK_DDCP_TOOL_KIND_SENSOR) &&
+              (out[0].has_unit == 1U) && (strcmp(out[0].unit, "mA") == 0) &&
+              (out[0].has_min == 1U) && (out[0].min == -32768) &&
+              (out[0].has_max == 1U) && (out[0].max == 32767) &&
+              (out[0].has_desc == 1U) && (strcmp(out[0].desc, "距离") == 0), "第 1 条元数据一致");
+        check((out[1].has_kind == 1U) && (out[1].kind == AXK_DDCP_TOOL_KIND_COMPUTE) &&
+              (out[1].has_unit == 0U) && (out[1].has_min == 0U) && (out[1].has_max == 0U) &&
+              (out[1].has_desc == 0U), "第 2 条只带 kind，其余未知");
+
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 9U, tools, 2U, NULL, &len) == AXK_OK,
+              "最后一页不带 nextCursor 应可组装");
+        check(strstr(buf, "nextCursor") == NULL, "nextCursor 为空时不得输出该键");
+        check(axk_ddcp_parse_tools_page(buf, len, out, 2U, &page) == AXK_OK &&
+              (page.has_next == 0U) && (page.next_cursor[0] == '\0'), "无 nextCursor 应解析为最后一页");
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 9U, tools, 2U, "123456789", &len) == AXK_ERROR,
+              "组装端也拒绝超长 nextCursor");
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 9U, tools, 2U, "a b", &len) == AXK_ERROR,
+              "组装端也拒绝非法字符 nextCursor");
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 9U, tools, 0U, NULL, &len) == AXK_ERROR,
+              "n=0 应拒绝（旧契约）");
+        check(axk_ddcp_build_tools_page(buf, 16U, 9U, tools, 1U, NULL, &len) == AXK_ERROR,
+              "缓冲不足应失败");
+    }
+
+    /* 56. v1.6 畸形 nextCursor：不出界、不悄悄当成有效分页；错误时页摘要清零 */
+    {
+        static const char *const ok_empty =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],"
+            "\"nextCursor\":\"\"}}";
+        static const char *const ok_null =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],"
+            "\"nextCursor\":null}}";
+        static const char *const ok_opaque =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],"
+            "\"nextCursor\":\"ok-1\"}}";
+        static const char *const malformed[] = {
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],\"nextCursor\":5}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],\"nextCursor\":true}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],\"nextCursor\":{}}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],\"nextCursor\":\"123456789\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],\"nextCursor\":\"a b\"}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"1.1\",\"description\":\"a\"}],\"nextCursor\":\"\\u0001\"}}"
+        };
+        axk_ddcp_tool_t out[2];
+        axk_ddcp_tools_page_t page;
+        uint32_t i;
+        uint32_t cnt = 0U, bad = 9U, ovf = 9U;
+
+        check((axk_ddcp_parse_tools_page(ok_empty, (uint32_t)strlen(ok_empty), out, 2U, &page) == AXK_OK) &&
+              (page.has_next == 0U) && (page.count == 1U), "nextCursor 空串应视为没有下一页");
+        check((axk_ddcp_parse_tools_page(ok_null, (uint32_t)strlen(ok_null), out, 2U, &page) == AXK_OK) &&
+              (page.has_next == 0U) && (page.count == 1U), "nextCursor null 应视为没有下一页");
+        check((axk_ddcp_parse_tools_page(ok_opaque, (uint32_t)strlen(ok_opaque), out, 2U, &page) == AXK_OK) &&
+              (page.has_next == 1U) && (strcmp(page.next_cursor, "ok-1") == 0),
+              "nextCursor 是客户端不解析的可见 ASCII 不透明串");
+
+        for (i = 0U; i < (uint32_t)(sizeof(malformed) / sizeof(malformed[0])); i++) {
+            (void)memset(&page, 0xA5, sizeof(page));
+            check(axk_ddcp_parse_tools_page(malformed[i], (uint32_t)strlen(malformed[i]), out, 2U, &page) == AXK_ERROR,
+                  "畸形 nextCursor 应让解析失败");
+            check((page.count == 0U) && (page.bad_items == 0U) && (page.overflow == 0U) &&
+                  (page.meta_invalid == 0U) && (page.has_next == 0U) && (page.next_cursor[0] == '\0'),
+                  "解析失败时页摘要必须清零");
+        }
+        /* 旧入口保持 v1.5.x 行为：忽略 nextCursor（即便它是数字等畸形值） */
+        check((axk_ddcp_parse_tools_ex(malformed[0], (uint32_t)strlen(malformed[0]), out, 2U,
+                                        &cnt, &bad, &ovf) == AXK_OK) &&
+              (cnt == 1U) && (bad == 0U) && (ovf == 0U),
+              "旧 parse_tools_ex 应继续忽略 nextCursor");
+    }
+
+    /* 57. v1.6 客户端翻页保护：重复游标/超页数 → AXK_ERROR，不会死循环 */
+    {
+        axk_ddcp_tools_iter_t it;
+        axk_ddcp_tools_page_t page;
+        uint32_t i;
+
+        check(axk_ddcp_tools_iter_init(NULL) == AXK_ERROR, "iter_init(NULL) 应失败");
+        check(axk_ddcp_tools_iter_init(&it) == AXK_OK, "iter_init 应成功");
+        check(axk_ddcp_tools_iter_cursor(&it) == NULL, "首页 cursor 应为 NULL（请求不带 cursor）");
+        check(axk_ddcp_tools_iter_cursor(NULL) == NULL, "iter_cursor(NULL) 的游标为 NULL");
+        (void)memset(&page, 0, sizeof(page));
+        check((axk_ddcp_tools_iter_advance(&it, &page) == AXK_OK) && (it.done == 1U) && (it.pages == 1U),
+              "无 nextCursor 的一页应使迭代完成");
+        check(axk_ddcp_tools_iter_advance(&it, &page) == AXK_ERROR, "done 后不得继续推进");
+
+        check(axk_ddcp_tools_iter_init(&it) == AXK_OK, "iter_init 重置");
+        page.has_next = 1U;
+        (void)strcpy(page.next_cursor, "2");
+        check((axk_ddcp_tools_iter_advance(&it, &page) == AXK_OK) &&
+              (strcmp(axk_ddcp_tools_iter_cursor(&it), "2") == 0) && (it.pages == 1U) &&
+              (it.done == 0U), "合法 nextCursor 应推进到下一页");
+        check(axk_ddcp_tools_iter_advance(&it, &page) == AXK_ERROR,
+              "nextCursor 与当前请求相同 → 必须报错（防死循环）");
+
+        check(axk_ddcp_tools_iter_init(&it) == AXK_OK, "iter_init 再次重置");
+        (void)memset(&page, 0, sizeof(page));
+        page.has_next = 1U;
+        check(axk_ddcp_tools_iter_advance(&it, &page) == AXK_ERROR, "has_next=1 但 nextCursor 为空应报错");
+
+        check(axk_ddcp_tools_iter_init(&it) == AXK_OK, "iter_init 页数上限测试");
+        for (i = 0U; i < (uint32_t)AXK_DDCP_TOOLS_PAGES_MAX - 1U; i++) {
+            (void)memset(&page, 0, sizeof(page));
+            page.has_next = 1U;
+            page.next_cursor[0] = (char)('1' + (int)i);
+            page.next_cursor[1] = '\0';
+            check(axk_ddcp_tools_iter_advance(&it, &page) == AXK_OK, "页数上限内的推进应成功");
+            check(strcmp(axk_ddcp_tools_iter_cursor(&it), page.next_cursor) == 0, "游标应更新为 nextCursor");
+        }
+        (void)memset(&page, 0, sizeof(page));
+        page.has_next = 1U;
+        (void)strcpy(page.next_cursor, "8");
+        check(axk_ddcp_tools_iter_advance(&it, &page) == AXK_ERROR,
+              "最后一页仍带 nextCursor → 超页数上限应报错");
+    }
+
+    /* 58. v1.6 serverInfo：解析 name/version（含存在标志、转义、中文、缺失） */
+    {
+        char buf[600];
+        uint32_t len = 0U;
+        axk_ddcp_msg_t msg;
+        static const char *const plain =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\","
+            "\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"PowerBoard\",\"version\":\"1.2.3\"}}}";
+        static const char *const esc =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":"
+            "{\"name\":\"a\\\"b\\\\c\",\"version\":\"\\u4e2d\\u6587\"}}}";
+        static const char *const missing =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\"}}";
+        static const char *const junk =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":5}}";
+        static const char *const badfields =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":5,\"version\":[]}}}";
+
+        check((axk_ddcp_parse(plain, (uint32_t)strlen(plain), &msg) == AXK_OK) &&
+              (msg.kind == AXK_DDCP_KIND_RESULT) && (msg.has_server_name == 1U) &&
+              (strcmp(msg.server_name, "PowerBoard") == 0) &&
+              (msg.has_server_version == 1U) && (strcmp(msg.server_version, "1.2.3") == 0),
+              "serverInfo 的 name/version 应解析出来");
+        check((axk_ddcp_parse(esc, (uint32_t)strlen(esc), &msg) == AXK_OK) &&
+              (msg.has_server_name == 1U) && (strcmp(msg.server_name, "a\"b\\c") == 0) &&
+              (msg.has_server_version == 1U) && (strcmp(msg.server_version, "中文") == 0),
+              "serverInfo 的引号/反斜杠/\\u 中文应还原");
+        check((axk_ddcp_parse(missing, (uint32_t)strlen(missing), &msg) == AXK_OK) &&
+              (msg.kind == AXK_DDCP_KIND_RESULT) && (msg.has_server_name == 0U) &&
+              (msg.has_server_version == 0U) && (msg.server_name[0] == '\0') &&
+              (msg.server_version[0] == '\0'), "缺 serverInfo → 两字段未知");
+        check((axk_ddcp_parse(junk, (uint32_t)strlen(junk), &msg) == AXK_OK) &&
+              (msg.kind == AXK_DDCP_KIND_RESULT) && (msg.has_server_name == 0U) &&
+              (msg.has_server_version == 0U), "serverInfo 非对象 → 未知，不判整条失败");
+        check((axk_ddcp_parse(badfields, (uint32_t)strlen(badfields), &msg) == AXK_OK) &&
+              (msg.kind == AXK_DDCP_KIND_RESULT) && (msg.has_server_name == 0U) &&
+              (msg.has_server_version == 0U), "serverInfo 字段类型错 → 各自未知");
+
+        {
+            static const char *const nulname =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":"
+                "{\"name\":\"ab\\u0000cd\",\"version\":\"x\"}}}";
+
+            check((axk_ddcp_parse(nulname, (uint32_t)strlen(nulname), &msg) == AXK_OK) &&
+                  (msg.has_server_name == 0U) && (msg.server_name[0] == '\0') &&
+                  (msg.has_server_version == 1U) && (strcmp(msg.server_version, "x") == 0),
+                  "serverInfo.name 含转义 NUL → 该字段未知（不得靠 strlen 截成 ab）");
+        }
+
+        check(axk_ddcp_build_initialize_result(buf, (uint32_t)sizeof(buf), 3U, "Power\"X\\Y",
+                                               "1.2.3-中文", &len) == AXK_OK,
+              "带引号/中文 serverInfo 的 initialize 应答应可组装");
+        check((len <= (uint32_t)AXK_DDCP_LINE_MAX) && (strstr(buf, "\\\"") != NULL), "serverInfo 转义正确");
+        check((axk_ddcp_parse(buf, len, &msg) == AXK_OK) && (msg.has_server_name == 1U) &&
+              (strcmp(msg.server_name, "Power\"X\\Y") == 0) &&
+              (msg.has_server_version == 1U) && (strcmp(msg.server_version, "1.2.3-中文") == 0),
+              "initialize 应答的 serverInfo 应可被解析还原");
+
+        {
+            static const char ctrl_name[] = "a\tb\x01" "c";
+            static const char ctrl_ver[] = "v\n1";
+
+            check(axk_ddcp_build_initialize_result(buf, (uint32_t)sizeof(buf), 3U, ctrl_name, ctrl_ver, &len)
+                      == AXK_OK, "serverInfo 含控制字符时应按 JSON 规则转义组装");
+            check((strstr(buf, "\\t") != NULL) && (strstr(buf, "\\u0001") != NULL) &&
+                  (strstr(buf, "\\n") != NULL), "serverInfo 控制字符应为 \\t/\\u0001/\\n 转义");
+            check((axk_ddcp_parse(buf, len, &msg) == AXK_OK) && (msg.has_server_name == 1U) &&
+                  (strcmp(msg.server_name, ctrl_name) == 0) && (msg.has_server_version == 1U) &&
+                  (strcmp(msg.server_version, ctrl_ver) == 0),
+                  "serverInfo 的控制字符应能被解析还原");
+        }
+    }
+
+    /* 59. v1.6 serverInfo 边界：24 字节上限（中文按字节）、超长未知、构造端截断 */
+    {
+        char line[600];
+        char s24[25];
+        char s25[26];
+        char buf[600];
+        uint32_t len = 0U;
+        int n;
+        axk_ddcp_msg_t msg;
+        static const char *const cn24 =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":"
+            "{\"name\":\"一二三四五六七八\",\"version\":\"一二三四五六七八九\"}}}";
+        static const char *const longver = "012345678901234567890123456789";
+        static const char *const ver20 = "0123456789abcdefghij";
+        char s32[33];
+
+        (void)memset(s24, 'n', 24U);
+        s24[24] = '\0';
+        (void)memset(s25, 'v', 25U);
+        s25[25] = '\0';
+        n = snprintf(line, sizeof(line),
+                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"%s\",\"version\":\"%s\"}}}",
+                     s24, s25);
+        check((n > 0) && ((uint32_t)n <= (uint32_t)AXK_DDCP_LINE_MAX), "serverInfo 边界行应 ≤512 B");
+        check((axk_ddcp_parse(line, (uint32_t)n, &msg) == AXK_OK) && (msg.kind == AXK_DDCP_KIND_RESULT),
+              "serverInfo 边界行应解析成功");
+        check((msg.has_server_name == 1U) && (strlen(msg.server_name) == 24U) &&
+              (strcmp(msg.server_name, s24) == 0), "24 字节 name 应接受并完整保留");
+        check((msg.has_server_version == 0U) && (msg.server_version[0] == '\0'),
+              "25 字节 version 应视为未知（不截断冒充合法值）");
+
+        (void)memset(s32, 'w', 32U);
+        s32[32] = '\0';
+        n = snprintf(line, sizeof(line),
+                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"serverInfo\":{\"name\":\"%s\",\"version\":\"%s\"}}}",
+                     s32, s32);
+        check((n > 0) && ((uint32_t)n <= (uint32_t)AXK_DDCP_LINE_MAX), "32 字节 serverInfo 行应 ≤512 B");
+        check((axk_ddcp_parse(line, (uint32_t)n, &msg) == AXK_OK) && (msg.kind == AXK_DDCP_KIND_RESULT) &&
+              (msg.has_server_name == 0U) && (msg.has_server_version == 0U),
+              "32 字节 name/version 超过 24 B 上限 → 未知，不越界不失败");
+
+        check(axk_ddcp_parse(cn24, (uint32_t)strlen(cn24), &msg) == AXK_OK, "中文 serverInfo 应解析成功");
+        check((msg.has_server_name == 1U) && (strlen(msg.server_name) == 24U) &&
+              (strcmp(msg.server_name, "一二三四五六七八") == 0), "8 个中文字=24 字节应接受");
+        check((msg.has_server_version == 0U) &&
+              (msg.server_name[0] != '\0'), "9 个中文字=27 字节 version 应未知");
+
+        /* 构造端：name 9 个中文字（27 B）按 UTF-8 边界截到 24 B，不劈开第 9 个字的字节 */
+        check(axk_ddcp_build_initialize_result(buf, (uint32_t)sizeof(buf), 1U, "一二三四五六七八九",
+                                               longver, &len) == AXK_OK, "超长 serverInfo 构造应成功（UTF-8 截断）");
+        check(axk_ddcp_parse(buf, len, &msg) == AXK_OK, "截断后的 initialize 应可解析");
+        check((msg.has_server_name == 1U) && (strlen(msg.server_name) == 24U) &&
+              (strcmp(msg.server_name, "一二三四五六七八") == 0), "构造端 name 应按 UTF-8 边界截到 24 B");
+        check((msg.has_server_version == 1U) && (strlen(msg.server_version) == 24U) &&
+              (strncmp(msg.server_version, longver, 24U) == 0), "构造端 version 也截到 24 B");
+
+        check(axk_ddcp_build_initialize_result(buf, (uint32_t)sizeof(buf), 1U, NULL, ver20, &len) == AXK_OK,
+              "20 字节 version 应可构造");
+        check((axk_ddcp_parse(buf, len, &msg) == AXK_OK) && (msg.has_server_name == 1U) &&
+              (strcmp(msg.server_name, "ddcp-plugin") == 0) &&
+              (msg.has_server_version == 1U) && (strcmp(msg.server_version, ver20) == 0),
+              "v1.6 version 上限 24 B（20 字节完整保留）；name=NULL 用默认");
+        check(axk_ddcp_build_initialize_result(buf, (uint32_t)sizeof(buf), 1U, NULL, NULL, &len) == AXK_OK,
+              "默认 serverInfo 应可构造");
+        check((axk_ddcp_parse(buf, len, &msg) == AXK_OK) && (strcmp(msg.server_version, "1.0.0") == 0),
+              "version=NULL 默认 1.0.0");
+    }
+
+    /* 60. v1.6 UTF-8 截断 helper */
+    {
+        check(axk_ddcp_utf8_clip(NULL, 10U) == 0U, "utf8_clip(NULL)=0");
+        check(axk_ddcp_utf8_clip("abcdef", 4U) == 4U, "ASCII 截断");
+        check(axk_ddcp_utf8_clip("abc", 10U) == 3U, "短串不越界");
+        check(axk_ddcp_utf8_clip("abc", 0U) == 0U, "max=0");
+        check(axk_ddcp_utf8_clip("\xE4\xB8\xAD" "x", 1U) == 0U, "中文字符被截断时回退到 0");
+        check(axk_ddcp_utf8_clip("\xE4\xB8\xAD" "x", 2U) == 0U, "UTF-8 第 2 字节处回退");
+        check(axk_ddcp_utf8_clip("\xE4\xB8\xAD" "x", 3U) == 3U, "UTF-8 整字边界保留");
+        check(axk_ddcp_utf8_clip("\xE4\xB8\xAD" "x", 4U) == 4U, "UTF-8 到 ASCII 边界");
+    }
+
+    /* 61. v1.6 最坏合法工具（全部字段 + 全引号转义 + 最长 kind/量程/游标）也必须单条装进 512 B */
+    {
+        axk_ddcp_tool_t in;
+        axk_ddcp_tool_t two[2];
+        axk_ddcp_tool_t out[1];
+        axk_ddcp_tools_page_t page;
+        char buf[1024];
+        char q23[24];
+        char q8[9];
+        char q48[49];
+        uint32_t len = 0U;
+
+        (void)memset(&in, 0, sizeof(in));
+        (void)memset(q23, '"', 23U);
+        q23[23] = '\0';
+        (void)memset(q8, '"', 8U);
+        q8[8] = '\0';
+        (void)memset(q48, '"', 48U);
+        q48[48] = '\0';
+        in.plugin_id = 255U;
+        in.cap_id = 255U;
+        (void)memcpy(in.name, q23, 23U);
+        in.kind = (uint8_t)AXK_DDCP_TOOL_KIND_INTERACTION;
+        in.has_kind = 1U;
+        in.has_unit = 1U;
+        (void)memcpy(in.unit, q8, 8U);
+        in.has_min = 1U;
+        in.min = -32768;
+        in.has_max = 1U;
+        in.max = -32768;
+        in.has_desc = 1U;
+        (void)memcpy(in.desc, q48, 48U);
+
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)AXK_DDCP_LINE_MAX + 1U, 65535U, &in, 1U, q8, &len)
+                  == AXK_OK, "最坏合法工具应能装进一页（含 nextCursor）");
+        check(len <= (uint32_t)AXK_DDCP_LINE_MAX, "最坏合法工具页应 ≤512 B");
+        check(axk_ddcp_parse_tools_page(buf, len, out, 1U, &page) == AXK_OK, "最坏合法工具页应可解析");
+        check((page.count == 1U) && (page.meta_invalid == 0U) && (page.has_next == 1U) &&
+              (strcmp(page.next_cursor, q8) == 0), "最坏页摘要应正确");
+        check((out[0].has_kind == 1U) && (out[0].kind == AXK_DDCP_TOOL_KIND_INTERACTION) &&
+              (out[0].has_unit == 1U) && (strcmp(out[0].unit, q8) == 0) &&
+              (out[0].has_min == 1U) && (out[0].min == -32768) && (out[0].has_max == 1U) &&
+              (out[0].max == -32768) && (out[0].has_desc == 1U) && (strcmp(out[0].desc, q48) == 0) &&
+              (strcmp(out[0].name, q23) == 0), "最坏页全部字段应还原");
+
+        two[0] = in;
+        two[1] = in;
+        check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 1U, two, 2U, q8, &len) == AXK_ERROR,
+              "超过 512 B 的一页必须被 builder 拒绝（即使 cap 远大于 512）");
+    }
+
     if (s_axk_fail_cnt != 0) {
         (void)printf("[ddcp] %d 项失败\r\n", s_axk_fail_cnt);
         return s_axk_fail_cnt;

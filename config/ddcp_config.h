@@ -17,7 +17,7 @@
 #ifndef DDCP_CONFIG_H
 #define DDCP_CONFIG_H
 
-/** @brief 1 = 插件端用 cJSON 解析/组装；0 = 零分配后端（默认） */
+/** @brief 1 = 插件端用 cJSON 组装应答（请求校验统一走零分配 axk_ddcp_parse_diag）；0 = 零分配后端（默认） */
 #define DDCP_USE_CJSON          0
 
 /** @brief cJSON 源码目录（相对本文件目录）；DDCP_USE_CJSON=1 时必须有 */

@@ -5,7 +5,7 @@
  * @date    2026-12-11
  *
  * 为什么要可选而不是默认：
- *   - 零分配后端（默认）不需要堆、栈占用可算（最坏 672 B），可放进接收任务；
+ *   - 零分配后端（默认）不需要堆、栈占用可算（v1.6 固定预算/栈单帧见 docs/ddcp-mcp.md §8.1），可放进接收任务；
  *   - cJSON 是 DOM + malloc，每条报文要分配若干节点（512 B 行、10 个字段约 200–600 B 堆），
  *     还要处理分配失败、碎片与 CJSON_NESTING_LIMIT（默认 1000，必须调小）。
  *
@@ -34,6 +34,11 @@
  * @return     int32_t AXK_OK 成功；AXK_ERROR 结构不符（非对象、id 非整数、method 缺失等）
  * @note 只做**取字段**，不做完整性判定；kind/method/主键解析规则与 `axk_ddcp_parse` 一致。
  *       超长字段按 AXK_DDCP_TEXT_MAX / AXK_DDCP_METHOD_MAX 截断（与默认后端同口径）。
+ *       **限制**：cJSON 的 `valuestring` 不保存解码后的长度，无法区分内嵌 `\u0000`
+ *       （`strlen` 会截断）；合法代理对转义也会被 cJSON 解成 4 字节 UTF-8，而零分配
+ *       解析器只支持 BMP。**协议一致性请以 `axk_ddcp_parse` 为准**；插件参考实现在
+ *       cJSON 配置下也统一用 `axk_ddcp_parse_diag()` 校验/提取请求字段，本函数仅保留
+ *       给已有 cJSON 树的调用方使用。
  */
 int32_t axk_ddcp_cjson_to_msg(const cJSON *req, axk_ddcp_msg_t *msg);
 
@@ -77,6 +82,22 @@ int32_t axk_ddcp_cjson_error(char *out, uint32_t cap, const cJSON *req, int32_t 
  */
 int32_t axk_ddcp_cjson_tools(char *out, uint32_t cap, const cJSON *req, const axk_ddcp_tool_t *tools,
                              uint32_t n, uint32_t *out_len);
+
+/**
+ * @brief 用 cJSON 组装 tools/list 应答的一页（带元数据；可选 nextCursor）
+ *
+ * @param[out] out         输出缓冲，不可为空
+ * @param[in]  cap         缓冲容量，必须 > 0
+ * @param[in]  req         请求对象，不可为空
+ * @param[in]  tools       这一页的工具数组，不可为空
+ * @param[in]  n           本页条数，1..AXK_DDCP_TOOLS_MAX
+ * @param[in]  next_cursor 下一页游标；NULL/空串 = 不带 nextCursor
+ * @param[out] out_len     输出长度，不可为空
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 参数非法、游标非法或缓冲不足
+ * @note 输出与 `axk_ddcp_build_tools_page()` 逐字节一致。
+ */
+int32_t axk_ddcp_cjson_tools_page(char *out, uint32_t cap, const cJSON *req, const axk_ddcp_tool_t *tools,
+                                  uint32_t n, const char *next_cursor, uint32_t *out_len);
 
 /**
  * @brief 用 cJSON 组装 ping 应答

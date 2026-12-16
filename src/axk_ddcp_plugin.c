@@ -4,9 +4,12 @@
  * @author  Ai-Thinker AiPi 团队
  * @date    2026-12-11
  *
- * 分派逻辑只有一份；"谁来解析/组装"由 `DDCP_USE_CJSON` 切换：
- *   - 0（默认）：零分配后端 `axk_ddcp_parse` / `axk_ddcp_build_*`；
+ * 分派逻辑只有一份；`DDCP_USE_CJSON` 只切换"谁来组装应答"：
+ *   - 0（默认）：零分配后端 `axk_ddcp_build_*`；
  *   - 1：cJSON 后端 `axk_ddcp_cjson_*`（复用工程里已有的 cJSON，见 config/ddcp_config.h）。
+ * **请求字段的校验/提取两种后端都走同一份零分配解析器**（axk_ddcp_parse_diag）：
+ * cJSON DOM 的 valuestring 不含解码长度，分不清内嵌 \u0000 / 代理对转义，
+ * 不能让它成为另一套解析语义。cJSON 树只用于按请求 id 组装应答。
  * 两种后端产出的字节完全一致（`tests/test_cjson.c` 逐字节比对）。
  */
 #include <stddef.h>
@@ -104,16 +107,10 @@ static int32_t axk_ddcp_plugin_req_load(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
         }
         return 0;
     }
-    if (axk_ddcp_cjson_to_msg(req->json, &req->msg) != AXK_OK) {
+    if (axk_ddcp_parse_diag(p->framer.line, p->framer.len, &req->msg, why) != AXK_OK) {
         cJSON_Delete(req->json);
         req->json = NULL;
-        if (why != NULL) {
-            *why = AXK_DDCP_WHY_PARAMS;     /* json 合法但字段不合法 */
-        }
-        return 0;
-    }
-    if (why != NULL) {
-        *why = AXK_DDCP_WHY_NONE;
+        return 0;       /* why 已由 parse_diag 填（SYNTAX / PARAMS） */
     }
     return 1;
 #else
@@ -191,34 +188,189 @@ static void axk_ddcp_plugin_reply_error_id(axk_ddcp_plugin_t *p, uint16_t id, in
 }
 
 /**
- * @brief 应答 tools/list
+ * @brief 校验 unit/desc 字符集：禁止 ASCII 控制字节（0x00..0x1F、0x7F）
+ *
+ * @param[in] s   文本
+ * @param[in] len 字节数
+ * @return    int32_t 1 合法，0 含控制字符
+ * @note 只按字节过滤控制字符，不校验 UTF-8 良构性（与设备解析口径一致）。
+ */
+static int32_t axk_ddcp_plugin_text_ok(const char *s, uint32_t len)
+{
+    uint32_t i;
+
+    for (i = 0U; i < len; i++) {
+        uint8_t c = (uint8_t)s[i];
+
+        if ((c < 0x20U) || (c == 0x7FU)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/**
+ * @brief 把一条能力配置转成 tools/list 输出项（非法可选元数据按未知省略）
+ *
+ * @param[in]  cap  能力配置，不可为空
+ * @param[out] tool 输出工具项，不可为空
+ */
+static void axk_ddcp_plugin_tool_from_cap(const axk_ddcp_plugin_cap_t *cap, axk_ddcp_tool_t *tool)
+{
+    size_t n;
+
+    (void)memset(tool, 0, sizeof(*tool));
+    tool->plugin_id = cap->plugin_id;
+    tool->cap_id = cap->cap_id;
+    tool->kind = AXK_DDCP_TOOL_KIND_UNKNOWN;
+    if (cap->alias != NULL) {
+        (void)strncpy(tool->name, cap->alias, sizeof(tool->name) - 1U);
+    }
+    if ((cap->has_kind != 0U) && (cap->kind <= (uint8_t)AXK_DDCP_TOOL_KIND_COMPUTE)) {
+        tool->kind = cap->kind;
+        tool->has_kind = 1U;
+    }
+    if (cap->unit != NULL) {
+        n = strlen(cap->unit);
+        if ((n <= (size_t)AXK_DDCP_UNIT_MAX) && (axk_ddcp_plugin_text_ok(cap->unit, (uint32_t)n) != 0)) {
+            (void)memcpy(tool->unit, cap->unit, n + 1U);
+            tool->has_unit = 1U;
+        }
+    }
+    if (cap->desc != NULL) {
+        n = strlen(cap->desc);
+        if ((n <= (size_t)AXK_DDCP_DESC_MAX) && (axk_ddcp_plugin_text_ok(cap->desc, (uint32_t)n) != 0)) {
+            (void)memcpy(tool->desc, cap->desc, n + 1U);
+            tool->has_desc = 1U;
+        }
+    }
+    if (cap->has_min != 0U) {
+        tool->min = cap->min;
+        tool->has_min = 1U;
+    }
+    if (cap->has_max != 0U) {
+        tool->max = cap->max;
+        tool->has_max = 1U;
+    }
+    if ((tool->has_min != 0U) && (tool->has_max != 0U) && (tool->min > tool->max)) {
+        tool->has_min = 0U;
+        tool->has_max = 0U;
+        tool->min = 0;
+        tool->max = 0;
+    }
+}
+
+/**
+ * @brief 把十进制字符串游标解析成工具下标；必须是规范十进制且在 [0,total) 内
+ *
+ * @param[in]  cursor 游标，不可为空
+ * @param[in]  total  工具总数（>0）
+ * @param[out] start  解析出的起始下标，不可为空
+ * @return     int32_t AXK_OK；AXK_ERROR 非法
+ * @note 本插件生成的 nextCursor 是当前页之后第一条工具的十进制下标（如 "3"）。
+ *       不接受符号、空格、前导零（"0" 除外）、超出 total-1 的值。
+ */
+static int32_t axk_ddcp_plugin_cursor_index(const char *cursor, uint32_t total, uint32_t *start)
+{
+    uint32_t v = 0U;
+    uint32_t i = 0U;
+
+    if ((cursor == NULL) || (start == NULL) || (cursor[0] == '\0') || (total == 0U)) {
+        return AXK_ERROR;
+    }
+    while (cursor[i] != '\0') {
+        uint8_t c = (uint8_t)cursor[i];
+
+        if ((i >= (uint32_t)AXK_DDCP_CURSOR_MAX) || (c < (uint8_t)'0') || (c > (uint8_t)'9')) {
+            return AXK_ERROR;
+        }
+        if ((i == 0U) && (c == (uint8_t)'0') && (cursor[1] != '\0')) {
+            return AXK_ERROR;       /* 不接受前导零（"0" 本身除外） */
+        }
+        v = (v * 10U) + (uint32_t)(c - (uint8_t)'0');
+        if (v >= total) {
+            return AXK_ERROR;
+        }
+        i++;
+    }
+    *start = v;
+    return AXK_OK;
+}
+
+/**
+ * @brief 把无符号整数写成十进制字符串
+ *
+ * @param[in]  value 要写的值（0..999）
+ * @param[out] out   输出缓冲，至少 12 字节，不可为空
+ */
+static void axk_ddcp_plugin_u32_str(uint32_t value, char *out)
+{
+    char     tmp[12];
+    uint32_t n = 0U;
+    uint32_t i;
+
+    do {
+        tmp[n] = (char)('0' + (value % 10U));
+        n++;
+        value /= 10U;
+    } while (value != 0U);
+    for (i = 0U; i < n; i++) {
+        out[i] = tmp[n - 1U - i];
+    }
+    out[n] = '\0';
+}
+
+/**
+ * @brief 应答 tools/list（按 512 B 行限自动分页；每页 ≤8 条）
  */
 static void axk_ddcp_plugin_reply_tools(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
 {
     axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
     uint32_t        n = (p->cap_cnt < (uint32_t)AXK_DDCP_TOOLS_MAX) ? p->cap_cnt : (uint32_t)AXK_DDCP_TOOLS_MAX;
     uint32_t        i;
+    uint32_t        start = 0U;
+    uint32_t        remain;
+    uint32_t        k;
     uint32_t        len = 0U;
-    int32_t         rc;
+    int32_t         rc = AXK_ERROR;
+    char            next[AXK_DDCP_CURSOR_MAX + 1U];
 
-    for (i = 0U; i < n; i++) {
-        tools[i].plugin_id = p->caps[i].plugin_id;
-        tools[i].cap_id = p->caps[i].cap_id;
-        (void)memset(tools[i].name, 0, sizeof(tools[i].name));
-        if (p->caps[i].alias != NULL) {
-            (void)strncpy(tools[i].name, p->caps[i].alias, sizeof(tools[i].name) - 1U);
-        }
-    }
     if (n == 0U) {
         axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_INTERNAL, "no caps");
         return;
     }
+    if (req->msg.has_cursor != 0U) {
+        if (axk_ddcp_plugin_cursor_index(req->msg.cursor, n, &start) != AXK_OK) {
+            axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_PARAMS, "invalid cursor");
+            return;
+        }
+    }
+    for (i = 0U; i < n; i++) {
+        axk_ddcp_plugin_tool_from_cap(&p->caps[i], &tools[i]);
+    }
+    remain = n - start;
 
+    /* 行长优先：从"剩余全部"开始试装；装不下就减一条，直到一页完整装进 512 B。
+     * 一条合法工具最坏编码也 < 512 B（见 docs/ddcp-mcp.md §8），因此 k=1 必成功。 */
+    for (k = remain; k > 0U; k--) {
+        const char *nc = NULL;
+
+        next[0] = '\0';
+        if ((start + k) < n) {
+            axk_ddcp_plugin_u32_str(start + k, next);
+            nc = next;
+        }
 #if AXK_DDCP_PLUGIN_HAVE_CJSON
-    rc = axk_ddcp_cjson_tools(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json, tools, n, &len);
+        rc = axk_ddcp_cjson_tools_page(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json,
+                                       tools + start, k, nc, &len);
 #else
-    rc = axk_ddcp_build_tools(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id, tools, n, &len);
+        rc = axk_ddcp_build_tools_page(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id,
+                                       tools + start, k, nc, &len);
 #endif
+        if (rc == AXK_OK) {
+            break;
+        }
+    }
     if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
         p->errors++;
     }

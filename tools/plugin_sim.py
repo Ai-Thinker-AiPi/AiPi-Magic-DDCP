@@ -170,8 +170,8 @@ def dump(opts) -> int:
         print(f"\n[设备] {len(line):3d} B  {line}")
         for resp in handle(line, state, opts):
             print(f"[从机] {len(resp):3d} B  {resp}")
-            if len(resp) + 1 > 256:
-                print("[WARN] 该行超过 AXK_DDCP_LINE_MAX=256，设备会整行丢弃")
+            if len(resp) > 512:
+                print("[WARN] 该行超过 AXK_DDCP_LINE_MAX=512，设备会整行丢弃")
     return 0
 
 

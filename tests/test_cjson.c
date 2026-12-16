@@ -105,6 +105,126 @@ int main(void)
         check((la == lb) && (memcmp(a, b, la) == 0), "tools 两个后端应逐字节一致");
     }
 
+    /* 4b. v1.6 tools/list 一页：全元数据 + nextCursor + 引号/反斜杠/控制字符转义 */
+    {
+        axk_ddcp_tool_t mt[2];
+
+        (void)memset(mt, 0, sizeof(mt));
+        mt[0].plugin_id = 3U;
+        mt[0].cap_id = 1U;
+        (void)strncpy(mt[0].name, "light.on", sizeof(mt[0].name) - 1U);
+        mt[0].kind = (uint8_t)AXK_DDCP_TOOL_KIND_ACTUATOR;
+        mt[0].has_kind = 1U;
+        mt[0].has_unit = 1U;
+        (void)strncpy(mt[0].unit, "\xC2\xB0" "C", sizeof(mt[0].unit) - 1U);
+        mt[0].has_min = 1U;
+        mt[0].min = -32768;
+        mt[0].has_max = 1U;
+        mt[0].max = 32767;
+        mt[0].has_desc = 1U;
+        (void)strncpy(mt[0].desc, "灯\"亮度\\x", sizeof(mt[0].desc) - 1U);
+        mt[1].plugin_id = 3U;
+        mt[1].cap_id = 2U;
+        (void)strncpy(mt[1].name, "light.off", sizeof(mt[1].name) - 1U);
+        mt[1].kind = (uint8_t)AXK_DDCP_TOOL_KIND_CONTROL;
+        mt[1].has_kind = 1U;
+        mt[1].has_unit = 1U;
+        mt[1].unit[0] = '\0';      /* 已知空串（has_unit=1） */
+        mt[1].has_min = 1U;
+        mt[1].min = 5;
+        mt[1].has_max = 1U;
+        mt[1].max = 5;
+
+        check(axk_ddcp_cjson_tools_page(a, (uint32_t)sizeof(a), req, mt, 2U, "a\"b\\c", &la) == AXK_OK,
+              "cJSON 组装带元数据/nextCursor 的 tools 失败");
+        check(axk_ddcp_build_tools_page(b, (uint32_t)sizeof(b), 7U, mt, 2U, "a\"b\\c", &lb) == AXK_OK,
+              "默认后端组装带元数据/nextCursor 的 tools 失败");
+        check((la == lb) && (memcmp(a, b, la) == 0), "v1.6 tools/list 页两个后端应逐字节一致");
+        check((strstr(a, "\"kind\":\"actuator\"") != NULL) && (strstr(a, "\"nextCursor\":") != NULL) &&
+              (strstr(a, "\\\"") != NULL) && (strstr(a, "\\\\") != NULL),
+              "cJSON 输出应包含 kind/nextCursor 与一致的引号/反斜杠转义");
+    }
+
+    /* 4c. v1.6 非法元数据：两后端都按未知省略该字段（字节仍一致） */
+    {
+        axk_ddcp_tool_t mt[2];
+
+        (void)memset(mt, 0, sizeof(mt));
+        mt[0].plugin_id = 3U;
+        mt[0].cap_id = 1U;
+        (void)strncpy(mt[0].name, "x", sizeof(mt[0].name) - 1U);
+        mt[0].kind = 99U;
+        mt[0].has_kind = 1U;
+        mt[0].has_unit = 1U;
+        (void)memset(mt[0].unit, 'u', sizeof(mt[0].unit));     /* 无 NUL / 超长 → 省略 */
+        mt[0].has_desc = 1U;
+        (void)memset(mt[0].desc, 'd', sizeof(mt[0].desc));     /* 无 NUL / 超长 → 省略 */
+        mt[0].has_min = 1U;
+        mt[0].min = 10;
+        mt[0].has_max = 1U;
+        mt[0].max = 0;                                          /* min>max → 量程省略 */
+        mt[1].plugin_id = 3U;
+        mt[1].cap_id = 2U;
+        (void)strncpy(mt[1].name, "y", sizeof(mt[1].name) - 1U);
+        mt[1].kind = (uint8_t)AXK_DDCP_TOOL_KIND_SENSOR;
+        mt[1].has_kind = 1U;
+        mt[1].has_unit = 1U;
+        (void)strcpy(mt[1].unit, "m\t");
+        mt[1].has_desc = 1U;
+        (void)strcpy(mt[1].desc, "a\tb");
+
+        check(axk_ddcp_cjson_tools_page(a, (uint32_t)sizeof(a), req, mt, 2U, NULL, &la) == AXK_OK,
+              "cJSON 组装非法元数据工具仍应成功");
+        check(axk_ddcp_build_tools_page(b, (uint32_t)sizeof(b), 7U, mt, 2U, NULL, &lb) == AXK_OK,
+              "默认后端组装非法元数据工具仍应成功");
+        check((la == lb) && (memcmp(a, b, la) == 0), "非法元数据省略规则两后端一致");
+        check((strstr(a, "\"unit\":") == NULL) &&
+              (strstr(a, "\"min\":") == NULL) && (strstr(a, "\"max\":") == NULL) &&
+              (strstr(a, "\"desc\":") == NULL), "非法元数据字段都不得输出（含控制字符的 unit/desc）");
+        check((strstr(a, "\"kind\":\"sensor\"") != NULL) && (strstr(a, "\"description\":\"y\"") != NULL),
+              "第 2 条的合法 kind 仍应输出");
+    }
+
+    /* 4d. v1.6 公开 tools builder 不得超过 512 B 行限（两个后端都拒绝，即使 cap 很大） */
+    {
+        axk_ddcp_tool_t wt[2];
+        char biga[1200];
+        char bigb[1200];
+        char q23[24];
+        char q8[9];
+        char q48[49];
+        uint32_t bla = 0U;
+        uint32_t blb = 0U;
+
+        (void)memset(wt, 0, sizeof(wt));
+        (void)memset(q23, '"', 23U);
+        q23[23] = '\0';
+        (void)memset(q8, '"', 8U);
+        q8[8] = '\0';
+        (void)memset(q48, '"', 48U);
+        q48[48] = '\0';
+        wt[0].plugin_id = 3U;
+        wt[0].cap_id = 1U;
+        (void)memcpy(wt[0].name, q23, 24U);
+        wt[0].kind = (uint8_t)AXK_DDCP_TOOL_KIND_INTERACTION;
+        wt[0].has_kind = 1U;
+        wt[0].has_unit = 1U;
+        (void)memcpy(wt[0].unit, q8, 9U);
+        wt[0].has_min = 1U;
+        wt[0].min = -32768;
+        wt[0].has_max = 1U;
+        wt[0].max = -32768;
+        wt[0].has_desc = 1U;
+        (void)memcpy(wt[0].desc, q48, 49U);
+        wt[1] = wt[0];
+        wt[1].cap_id = 2U;
+
+        check(axk_ddcp_cjson_tools_page(biga, (uint32_t)sizeof(biga), req, wt, 2U, NULL, &bla) == AXK_ERROR,
+              "cJSON tools builder 超过 512 B 必须返回 AXK_ERROR（cap 再大也不行）");
+        check(axk_ddcp_build_tools_page(bigb, (uint32_t)sizeof(bigb), 7U, wt, 2U, NULL, &blb) == AXK_ERROR,
+              "零分配 tools builder 超过 512 B 必须返回 AXK_ERROR（cap 再大也不行）");
+    }
+
     /* 5. initialize */
     {
         check(axk_ddcp_cjson_initialize_result(a, (uint32_t)sizeof(a), req, "p", "1.0.0", &la) == AXK_OK,
@@ -112,6 +232,24 @@ int main(void)
         check(axk_ddcp_build_initialize_result(b, (uint32_t)sizeof(b), 7U, "p", "1.0.0", &lb) == AXK_OK,
               "默认后端组装 initialize 失败");
         check((la == lb) && (memcmp(a, b, la) == 0), "initialize 两个后端应逐字节一致");
+    }
+
+    /* 5b. v1.6 initialize serverInfo：24 B UTF-8 截断 + 转义，两后端一致 */
+    {
+        static const char *const long_name = "一二三四五六七八九";
+        static const char *const long_ver = "012345678901234567890123456789";
+
+        check(axk_ddcp_cjson_initialize_result(a, (uint32_t)sizeof(a), req, long_name, long_ver, &la) == AXK_OK,
+              "cJSON 组装超长/中文 serverInfo 失败");
+        check(axk_ddcp_build_initialize_result(b, (uint32_t)sizeof(b), 7U, long_name, long_ver, &lb) == AXK_OK,
+              "默认后端组装超长/中文 serverInfo 失败");
+        check((la == lb) && (memcmp(a, b, la) == 0), "serverInfo 的 UTF-8 边界截断两后端应逐字节一致");
+
+        check(axk_ddcp_cjson_initialize_result(a, (uint32_t)sizeof(a), req, "a\"b\\c\td\x01" "x", "v\"1\\2", &la) == AXK_OK,
+              "cJSON 组装含转义 serverInfo 失败");
+        check(axk_ddcp_build_initialize_result(b, (uint32_t)sizeof(b), 7U, "a\"b\\c\td\x01" "x", "v\"1\\2", &lb) == AXK_OK,
+              "默认后端组装含转义 serverInfo 失败");
+        check((la == lb) && (memcmp(a, b, la) == 0), "serverInfo 的引号/反斜杠/控制字符转义两后端应一致");
     }
 
     /* 6. to_msg 与 axk_ddcp_parse 一致 */
@@ -156,6 +294,37 @@ int main(void)
         }
     }
 
+    /* 6c. v1.6 新增可读字段：cursor / serverInfo.name / serverInfo.version 两后端一致 */
+    {
+        static const char *const tlreq =
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{\"cursor\":\"a\\\"b\"}}";
+        static const char *const irsp =
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"serverInfo\":"
+            "{\"name\":\"a\\\"b\",\"version\":\"\\u4e2d\"}}}";
+        cJSON *j = cJSON_ParseWithLength(tlreq, strlen(tlreq));
+        axk_ddcp_msg_t m1;
+        axk_ddcp_msg_t m2;
+
+        check(j != NULL, "cursor 请求应能被 cJSON 解析");
+        check(axk_ddcp_parse(tlreq, (uint32_t)strlen(tlreq), &m1) == AXK_OK, "游标请求默认后端解析失败");
+        check(axk_ddcp_cjson_to_msg(j, &m2) == AXK_OK, "游标请求 cJSON 转换失败");
+        check((m1.has_cursor == 1U) && (m2.has_cursor == 1U) && (strcmp(m1.cursor, m2.cursor) == 0) &&
+              (strcmp(m1.cursor, "a\"b") == 0), "cursor 两后端应一致");
+        cJSON_Delete(j);
+
+        j = cJSON_ParseWithLength(irsp, strlen(irsp));
+        check(j != NULL, "serverInfo 响应应能被 cJSON 解析");
+        check(axk_ddcp_parse(irsp, (uint32_t)strlen(irsp), &m1) == AXK_OK, "serverInfo 默认后端解析失败");
+        check(axk_ddcp_cjson_to_msg(j, &m2) == AXK_OK, "serverInfo cJSON 转换失败");
+        check((m1.has_server_name == 1U) && (m2.has_server_name == 1U) &&
+              (strcmp(m1.server_name, m2.server_name) == 0) && (strcmp(m1.server_name, "a\"b") == 0),
+              "serverInfo.name 两后端应一致");
+        check((m1.has_server_version == 1U) && (m2.has_server_version == 1U) &&
+              (strcmp(m1.server_version, m2.server_version) == 0) &&
+              (strcmp(m1.server_version, "中") == 0), "serverInfo.version 两后端应一致");
+        cJSON_Delete(j);
+    }
+
     /* 7. 无 id（通知）：两个后端都不应答 */
     {
         cJSON *notify = cJSON_CreateObject();
@@ -169,7 +338,7 @@ int main(void)
     cJSON_Delete(req);
 
     if (s_fail == 0) {
-        (void)printf("[PASS] cjson: 7 组一致性用例全部通过（与零分配后端逐字节相同）\n");
+        (void)printf("[PASS] cjson: 全部一致性用例通过（与零分配后端逐字节相同；含 v1.6）\n");
         return 0;
     }
     (void)printf("[FAIL] cjson: %d 处断言失败\n", s_fail);

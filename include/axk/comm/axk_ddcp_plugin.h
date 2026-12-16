@@ -5,7 +5,7 @@
  * @date    2026-12-11
  *
  * 定位：**可移植的参考实现**，不依赖 RTOS、不依赖 cJSON、不做动态分配。
- *       与设备侧（Axk-OS 主机）共用同一份 `axk_ddcp.h` 解析/组装代码，
+ *       与设备侧（Axk-OS 主机）共用同一份 `axk_ddcp.h` 消息结构与零分配解析器（请求校验两侧一致），
  *       因此两端的协议能力与版本天然同步。
  *
  * 用法（典型 MCU 移植）：
@@ -25,6 +25,15 @@
 
 /**
  * @brief 一条能力
+ *
+ * @note 元数据字段全部可选：**零初始化即表示未知**。v1.6 扩大了本结构体：必须用新头文件重新编译，
+ *       旧二进制布局与 v1.5 不兼容；只写前四个字段的老位置初始化会触发
+ *       -Wmissing-field-initializers（严格告警下可能编译失败），请改用指定初始化器或补全末尾零。
+ *       - `kind` 仅在 `has_kind=1` 且取值为 AXK_DDCP_TOOL_KIND_* 0..4 时输出；
+ *       - `unit`/`desc` 为 NULL = 未知；`unit=""` 表示已知空串（无量纲）；
+ *       - `min`/`max` 用独立的 `has_min`/`has_max` 标志（0 是合法值，不能拿 0 当"未知"）；
+ *       - 两个都给出但 `min > max` → 整段区间按未知处理（两个字段都不输出）；
+ *       - 非法的元数据值只让该字段按未知输出，不会让能力登记失败。
  */
 typedef struct axk_ddcp_plugin_cap {
     uint8_t  plugin_id;                     /**< 插件编号（工具名前缀） */
@@ -39,6 +48,14 @@ typedef struct axk_ddcp_plugin_cap {
      *             其它负值统一按 -32603 上报。为空指针表示"原样回显"，用于通路自测。
      */
     int32_t (*exec)(int16_t in, int16_t *out);
+    uint8_t  kind;                          /**< AXK_DDCP_TOOL_KIND_*（0..4）；仅 has_kind=1 时有效 */
+    uint8_t  has_kind;                      /**< 1 表示声明了 kind */
+    uint8_t  has_min;                       /**< 1 表示声明了 min */
+    uint8_t  has_max;                       /**< 1 表示声明了 max */
+    const char *unit;                       /**< 单位文本（≤8 字节）；NULL = 未知，"" = 已知空串 */
+    const char *desc;                       /**< 具体说明（≤48 字节）；NULL = 未知 */
+    int16_t  min;                           /**< 量程下界（has_min=1 时有效） */
+    int16_t  max;                           /**< 量程上界（has_max=1 时有效） */
 } axk_ddcp_plugin_cap_t;
 
 /**

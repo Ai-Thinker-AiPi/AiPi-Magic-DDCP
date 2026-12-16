@@ -20,10 +20,34 @@ static int32_t cap_echo(int16_t in, int16_t *out)
     return AXK_OK;
 }
 
-/** @brief 能力表：插件 3，能力 1/2 */
+/**
+ * @brief 能力表：插件 3，能力 1/2
+ *
+ * @note 指定初始化器 + v1.6 元数据：3.1 给出全部可选字段（kind/unit/min/max/desc），
+ *       3.2 只用旧的四字段（其余零初始化 = 未知）。老写法「{3U,1U,"alias",exec}」在
+ *       -Wmissing-field-initializers 下会告警，建议改用指定初始化器。
+ */
 static const axk_ddcp_plugin_cap_t s_caps[] = {
-    { 3U, 1U, "light.on", cap_echo },
-    { 3U, 2U, "light.off", cap_echo },
+    {
+        .plugin_id = 3U,
+        .cap_id = 1U,
+        .alias = "light.on",
+        .exec = cap_echo,
+        .kind = AXK_DDCP_TOOL_KIND_ACTUATOR,
+        .has_kind = 1U,
+        .has_min = 1U,
+        .has_max = 1U,
+        .unit = "%",
+        .desc = "灯亮度：0=关，100=最亮",
+        .min = 0,
+        .max = 100,
+    },
+    {
+        .plugin_id = 3U,
+        .cap_id = 2U,
+        .alias = "light.off",
+        .exec = cap_echo,
+    },
 };
 
 /**

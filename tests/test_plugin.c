@@ -90,11 +90,93 @@ static int32_t cap_weird(int16_t in, int16_t *out)
 
 /** @brief 能力表 */
 static const axk_ddcp_plugin_cap_t s_caps[] = {
-    { 3U, 1U, "light.on", cap_inc },
-    { 3U, 2U, "no\"quote", cap_inc },
-    { 3U, 3U, "bad.exec", cap_fail },
-    { 3U, 4U, "range", cap_range },
-    { 3U, 5U, "weird", cap_weird },
+    { .plugin_id = 3U, .cap_id = 1U, .alias = "light.on", .exec = cap_inc },
+    { .plugin_id = 3U, .cap_id = 2U, .alias = "no\"quote", .exec = cap_inc },
+    { .plugin_id = 3U, .cap_id = 3U, .alias = "bad.exec", .exec = cap_fail },
+    { .plugin_id = 3U, .cap_id = 4U, .alias = "range", .exec = cap_range },
+    { .plugin_id = 3U, .cap_id = 5U, .alias = "weird", .exec = cap_weird },
+};
+
+/** @brief 非法超长 desc（49 字节，≥ AXK_DDCP_DESC_MAX+1） */
+static const char s_desc_illegal_long[] =
+    "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "x";
+
+/**
+ * @brief v1.6 全字段元数据能力表：8 条，每条都带 kind/unit/min/max/desc
+ */
+static const axk_ddcp_plugin_cap_t s_rich_caps[] = {
+    {
+        .plugin_id = 7U, .cap_id = 1U, .alias = "temp.read", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_SENSOR, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "\xC2\xB0" "C", .desc = "环境温度",
+        .min = -32768, .max = 32767,
+    },
+    {
+        .plugin_id = 7U, .cap_id = 2U, .alias = "light.duty", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_ACTUATOR, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "%", .desc = "灯亮度：0=关，100=最亮",
+        .min = 0, .max = 100,
+    },
+    {
+        .plugin_id = 7U, .cap_id = 3U, .alias = "mode.set", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_INTERACTION, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "", .desc = "a\"b\\c" "中文",
+        .min = 7, .max = 7,
+    },
+    {
+        .plugin_id = 7U, .cap_id = 4U, .alias = "motor.rpm", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_CONTROL, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "rpm",
+        .desc = "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx",
+        .min = 0, .max = 32767,
+    },
+    {
+        .plugin_id = 7U, .cap_id = 5U, .alias = "calc.value", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_COMPUTE, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "\xC2\xB0" "C12345", .desc = "计算值：0=正常",
+        .min = -32768, .max = -32768,
+    },
+    {
+        .plugin_id = 7U, .cap_id = 6U, .alias = "adc.mv", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_SENSOR, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "mV", .desc = "说明含引号\"与反斜杠\\结束",
+        .min = -32768, .max = 32767,
+    },
+    {
+        .plugin_id = 7U, .cap_id = 7U, .alias = "motor.hz", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_ACTUATOR, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "Hz", .desc = "电机转速（每分钟转数）",
+        .min = 1, .max = 32767,
+    },
+    {
+        .plugin_id = 7U, .cap_id = 8U, .alias = "sample.ms", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_CONTROL, .has_kind = 1U,
+        .has_min = 1U, .has_max = 1U, .unit = "ms", .desc = "采样周期（毫秒）",
+        .min = 0, .max = 1000,
+    },
+};
+
+/**
+ * @brief v1.6 插件侧非法/部分元数据能力表：非法字段按未知省略，部分字段照常输出
+ */
+static const axk_ddcp_plugin_cap_t s_meta_mix_caps[] = {
+    {
+        .plugin_id = 5U, .cap_id = 1U, .alias = "meta.bad", .exec = cap_inc,
+        .kind = 99U, .has_kind = 1U, .has_min = 1U, .has_max = 1U,
+        .unit = "123456789", .desc = s_desc_illegal_long, .min = 10, .max = 0,
+    },
+    {
+        .plugin_id = 5U, .cap_id = 2U, .alias = "meta.part", .exec = cap_inc,
+        .kind = AXK_DDCP_TOOL_KIND_SENSOR, .has_kind = 1U, .has_min = 1U,
+        .unit = "", .desc = "混合", .min = -1,
+    },
+    {
+        .plugin_id = 5U, .cap_id = 3U, .alias = "meta.old", .exec = cap_inc,
+    },
+    {
+        .plugin_id = 5U, .cap_id = 4U, .alias = "meta.ctrl", .exec = cap_inc,
+        .unit = "u\t", .desc = "d\t" "d",
+    },
 };
 
 static axk_ddcp_plugin_t s_plugin;
@@ -106,6 +188,15 @@ static void send_line(const char *text)
 {
     (void)axk_ddcp_plugin_feed(&s_plugin, (const uint8_t *)text, (uint32_t)strlen(text));
     (void)axk_ddcp_plugin_feed(&s_plugin, (const uint8_t *)"\n", 1U);
+}
+
+/**
+ * @brief 造一条请求并喂给指定插件实例
+ */
+static void send_line_to(axk_ddcp_plugin_t *p, const char *text)
+{
+    (void)axk_ddcp_plugin_feed(p, (const uint8_t *)text, (uint32_t)strlen(text));
+    (void)axk_ddcp_plugin_feed(p, (const uint8_t *)"\n", 1U);
 }
 
 /**
@@ -132,9 +223,15 @@ int main(void)
         check(axk_ddcp_plugin_init(&s_plugin, s_caps, 5U, capture_write, NULL, "ut", "1") == AXK_OK, "正常初始化应成功");
         {
             /* 别名含控制字符 / 超长 / 为空：一律拒绝，避免两个后端转义口径不同 */
-            static const axk_ddcp_plugin_cap_t bad_ctrl[] = { { 3U, 1U, "a\x01b", NULL } };
-            static const axk_ddcp_plugin_cap_t bad_long[] = { { 3U, 1U, "aaaaaaaaaaaaaaaaaaaaaaaa", NULL } };
-            static const axk_ddcp_plugin_cap_t bad_null[] = { { 3U, 1U, NULL, NULL } };
+            static const axk_ddcp_plugin_cap_t bad_ctrl[] = {
+                { .plugin_id = 3U, .cap_id = 1U, .alias = "a\x01b" }
+            };
+            static const axk_ddcp_plugin_cap_t bad_long[] = {
+                { .plugin_id = 3U, .cap_id = 1U, .alias = "aaaaaaaaaaaaaaaaaaaaaaaa" }
+            };
+            static const axk_ddcp_plugin_cap_t bad_null[] = {
+                { .plugin_id = 3U, .cap_id = 1U, .alias = NULL }
+            };
 
             check(axk_ddcp_plugin_init(&s_plugin, bad_ctrl, 1U, capture_write, NULL, NULL, NULL) == AXK_ERROR,
                   "别名含控制字符应被拒绝");
@@ -393,8 +490,203 @@ int main(void)
         check(s_plugin.events == 1U, "事件计数应为 1");
     }
 
+    /* 12. v1.6：8 个带全部元数据的工具 → 自动分页、每页 ≤512 B，客户端翻页收齐且字段一致 */
+    {
+        axk_ddcp_plugin_t rich;
+        axk_ddcp_tool_t got[AXK_DDCP_TOOLS_MAX];
+        uint32_t got_cnt = 0U;
+        uint32_t pages = 0U;
+        axk_ddcp_tools_iter_t it;
+        char req[600];
+        uint32_t i;
+
+        check(axk_ddcp_plugin_init(&rich, s_rich_caps, 8U, capture_write, NULL, "rich-plug", "1.6.0") == AXK_OK,
+              "rich 插件应初始化成功");
+        check(axk_ddcp_tools_iter_init(&it) == AXK_OK, "翻页状态初始化");
+        for (;;) {
+            uint32_t rlen = 0U;
+            uint32_t plen;
+            int32_t  prc;
+            axk_ddcp_tools_page_t page;
+            axk_ddcp_tool_t ptools[AXK_DDCP_TOOLS_MAX];
+            const char *cur = axk_ddcp_tools_iter_cursor(&it);
+
+            check(axk_ddcp_build_tools_list_request(req, (uint32_t)sizeof(req), (uint16_t)(100U + pages),
+                                                    cur, &rlen) == AXK_OK, "分页 tools/list 请求应可组装");
+            check(rlen <= (uint32_t)AXK_DDCP_LINE_MAX, "分页请求行应 ≤512 B");
+            reset_capture();
+            send_line_to(&rich, req);
+            check(s_out_cnt == 1U, "每个 tools/list 请求应回一条");
+            if (s_out_cnt != 1U) {
+                break;
+            }
+            plen = (uint32_t)strlen(s_out[0]);
+            check(plen <= (uint32_t)AXK_DDCP_LINE_MAX, "tools/list 每页行不得超过 512 B");
+            prc = axk_ddcp_parse_tools_page(s_out[0], plen, ptools, AXK_DDCP_TOOLS_MAX, &page);
+            check(prc == AXK_OK, "每页应可被分页解析器解析");
+            if (prc != AXK_OK) {
+                break;
+            }
+            check((page.bad_items == 0U) && (page.overflow == 0U) && (page.meta_invalid == 0U),
+                  "每页不应有丢弃/非法计数");
+            check((page.count >= 1U) && (page.count <= (uint32_t)AXK_DDCP_TOOLS_MAX), "每页 1..8 条");
+            check((got_cnt + page.count) <= (uint32_t)AXK_DDCP_TOOLS_MAX, "总条数不得超过工具上限");
+            for (i = 0U; (i < page.count) && (got_cnt < (uint32_t)AXK_DDCP_TOOLS_MAX); i++) {
+                got[got_cnt] = ptools[i];
+                got_cnt++;
+            }
+            pages++;
+            prc = axk_ddcp_tools_iter_advance(&it, &page);
+            check(prc == AXK_OK, "翻页状态推进应成功");
+            if ((prc != AXK_OK) || (it.done != 0U)) {
+                break;
+            }
+            if (pages > (uint32_t)AXK_DDCP_TOOLS_MAX) {
+                check(0, "翻页次数超上限（死循环保护）");
+                break;
+            }
+        }
+        check(pages > 1U, "8 个全字段工具应分多页送达");
+        check(pages <= (uint32_t)AXK_DDCP_TOOLS_PAGES_MAX, "页数不得超过上限");
+        check(got_cnt == 8U, "分页收集应得到全部 8 个工具");
+        check(rich.errors == 0U, "成功分页不应产生 errors");
+        for (i = 0U; (i < 8U) && (i < got_cnt); i++) {
+            const axk_ddcp_plugin_cap_t *c = &s_rich_caps[i];
+
+            check((got[i].plugin_id == c->plugin_id) && (got[i].cap_id == c->cap_id), "工具主键/顺序应一致");
+            check(strcmp(got[i].name, c->alias) == 0, "工具别名应一致");
+            check((got[i].has_kind == 1U) && (got[i].kind == c->kind), "kind 应一致");
+            check((got[i].has_unit == 1U) && (strcmp(got[i].unit, c->unit) == 0), "unit 应一致");
+            check((got[i].has_min == 1U) && (got[i].min == c->min), "min 应一致");
+            check((got[i].has_max == 1U) && (got[i].max == c->max), "max 应一致");
+            check((got[i].has_desc == 1U) && (strcmp(got[i].desc, c->desc) == 0), "desc 应一致（含转义还原）");
+        }
+    }
+
+    /* 13. v1.6：非法 cursor → -32602；同 id 同参数重试幂等；参数错沿用现有 errors 计数 */
+    {
+        axk_ddcp_plugin_t rich;
+        char req[600];
+        char first[600];
+        uint32_t rlen = 0U;
+        axk_ddcp_msg_t msg;
+        uint32_t errs;
+        uint32_t i;
+        static const char *const bad_cursors[] = { "abc", "99", "01", "-1", "8" };
+
+        first[0] = '\0';
+        check(axk_ddcp_plugin_init(&rich, s_rich_caps, 8U, capture_write, NULL, "rich-plug", "1.6.0") == AXK_OK,
+              "rich 插件初始化");
+        check(axk_ddcp_build_tools_list_request(req, (uint32_t)sizeof(req), 200U, NULL, &rlen) == AXK_OK,
+              "首页请求应可组装");
+        reset_capture();
+        send_line_to(&rich, req);
+        check(s_out_cnt == 1U, "首页应回一条");
+        if (s_out_cnt == 1U) {
+            (void)snprintf(first, sizeof(first), "%s", s_out[0]);
+        }
+
+        reset_capture();
+        send_line_to(&rich, req);
+        check((s_out_cnt == 1U) && (strcmp(first, s_out[0]) == 0), "同 id 同 cursor 重试应逐字节幂等");
+
+        check(axk_ddcp_build_tools_list_request(req, (uint32_t)sizeof(req), 200U, "0", &rlen) == AXK_OK,
+              "cursor=0 请求应可组装");
+        reset_capture();
+        send_line_to(&rich, req);
+        check((s_out_cnt == 1U) && (strcmp(first, s_out[0]) == 0),
+              "参考插件接受 cursor=0，响应与首页一致");
+
+        errs = rich.errors;
+        for (i = 0U; i < (uint32_t)(sizeof(bad_cursors) / sizeof(bad_cursors[0])); i++) {
+            check(axk_ddcp_build_tools_list_request(req, (uint32_t)sizeof(req), 300U, bad_cursors[i], &rlen) == AXK_OK,
+                  "builder 接受可见 ASCII 游标（语义由插件判）");
+            reset_capture();
+            send_line_to(&rich, req);
+            check(s_out_cnt == 1U, "非法游标请求应回一条");
+            if (s_out_cnt == 1U) {
+                check(axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK, "错误应答应可解析");
+                check((msg.kind == AXK_DDCP_KIND_ERROR) && (msg.id == 300U) &&
+                      (msg.error_code == AXK_DDCP_E_PARAMS), "语义非法游标应回 -32602 并回显 id");
+            }
+        }
+        check(rich.errors == errs, "合法 JSON 但游标非法：按参数错误应答，不计入 errors");
+
+        /* 解析器先拦下的两类：cursor 非字符串 / 游标超长（沿用现有坏行计数） */
+        reset_capture();
+        send_line_to(&rich, "{\"jsonrpc\":\"2.0\",\"id\":301,\"method\":\"tools/list\",\"params\":{\"cursor\":5}}");
+        check(s_out_cnt == 1U, "cursor 非字符串应回一条错误");
+        if (s_out_cnt == 1U) {
+            check((axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK) &&
+                  (msg.kind == AXK_DDCP_KIND_ERROR) && (msg.id == 301U) &&
+                  (msg.error_code == AXK_DDCP_E_PARAMS), "cursor 类型错应回 -32602");
+        }
+        reset_capture();
+        send_line_to(&rich, "{\"jsonrpc\":\"2.0\",\"id\":302,\"method\":\"tools/list\","
+                            "\"params\":{\"cursor\":\"123456789\"}}");
+        check(s_out_cnt == 1U, "超长 cursor 应回一条错误");
+        if (s_out_cnt == 1U) {
+            check((axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK) &&
+                  (msg.kind == AXK_DDCP_KIND_ERROR) && (msg.id == 302U) &&
+                  (msg.error_code == AXK_DDCP_E_PARAMS), "超长 cursor 应回 -32602");
+        }
+        /* 回归：cursor 里 JSON 转义的 \u0000 必须按解码后长度判非法（不能被 strlen 截成 "1"） */
+        reset_capture();
+        send_line_to(&rich, "{\"jsonrpc\":\"2.0\",\"id\":303,\"method\":\"tools/list\","
+                            "\"params\":{\"cursor\":\"1\\u0000x\"}}");
+        check(s_out_cnt == 1U, "含转义 NUL 的 cursor 应回一条错误");
+        if (s_out_cnt == 1U) {
+            check((axk_ddcp_parse(s_out[0], (uint32_t)strlen(s_out[0]), &msg) == AXK_OK) &&
+                  (msg.kind == AXK_DDCP_KIND_ERROR) && (msg.id == 303U) &&
+                  (msg.error_code == AXK_DDCP_E_PARAMS), "cursor 含解码 NUL 应回 -32602（两配置一致）");
+        }
+        check(rich.errors == (errs + 3U), "三行参数解析失败各计一次 errors（与现有坏行口径一致）");
+    }
+
+    /* 14. v1.6 插件侧元数据容错/部分字段：非法省略、合法照常输出、零初始化=未知 */
+    {
+        axk_ddcp_plugin_t mix;
+        char req[600];
+        uint32_t rlen = 0U;
+        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+        axk_ddcp_tools_page_t page;
+
+        check(axk_ddcp_plugin_init(&mix, s_meta_mix_caps,
+                                   (uint32_t)(sizeof(s_meta_mix_caps) / sizeof(s_meta_mix_caps[0])),
+                                   capture_write, NULL, "mix", "1.0.0") == AXK_OK, "meta mix 插件初始化");
+        check(axk_ddcp_build_request(req, (uint32_t)sizeof(req), 400U, AXK_DDCP_M_TOOLS_LIST, &rlen) == AXK_OK,
+              "旧式无参 tools/list 请求（params:{}）");
+        reset_capture();
+        send_line_to(&mix, req);
+        check(s_out_cnt == 1U, "mix tools/list 应回一条");
+        if (s_out_cnt == 1U) {
+            check(strlen(s_out[0]) <= (size_t)AXK_DDCP_LINE_MAX, "mix 应答 ≤512 B");
+            check(axk_ddcp_parse_tools_page(s_out[0], (uint32_t)strlen(s_out[0]), tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
+                  "mix 应答可解析");
+            check((page.count == 4U) && (page.bad_items == 0U) && (page.overflow == 0U) &&
+                  (page.meta_invalid == 0U) && (page.has_next == 0U),
+                  "mix 四条均合法：非法元数据在插件侧已省略，不产生坏字段");
+            check((tools[0].has_kind == 0U) && (tools[0].kind == AXK_DDCP_TOOL_KIND_UNKNOWN) &&
+                  (tools[0].has_unit == 0U) && (tools[0].has_min == 0U) && (tools[0].has_max == 0U) &&
+                  (tools[0].has_desc == 0U),
+                  "5.1 非法元数据（kind=99/超长 unit/超长 desc/min>max）全部省略为未知");
+            check((tools[1].has_kind == 1U) && (tools[1].kind == AXK_DDCP_TOOL_KIND_SENSOR) &&
+                  (tools[1].has_unit == 1U) && (tools[1].unit[0] == '\0') &&
+                  (tools[1].has_min == 1U) && (tools[1].min == -1) && (tools[1].has_max == 0U) &&
+                  (tools[1].has_desc == 1U) && (strcmp(tools[1].desc, "混合") == 0),
+                  "5.2 部分字段：kind/空 unit/min/desc 已知，max 未知");
+            check((tools[2].has_kind == 0U) && (tools[2].has_unit == 0U) && (tools[2].has_min == 0U) &&
+                  (tools[2].has_max == 0U) && (tools[2].has_desc == 0U) &&
+                  (tools[2].kind == AXK_DDCP_TOOL_KIND_UNKNOWN),
+                  "5.3 零初始化的老式能力：元数据全未知（不得误报 sensor）");
+            check((tools[3].has_unit == 0U) && (tools[3].has_desc == 0U) && (tools[3].has_kind == 0U) &&
+                  (tools[3].has_min == 0U) && (tools[3].has_max == 0U),
+                  "5.4 含控制字符的 unit/desc 在插件侧应省略为未知（不丢工具）");
+        }
+    }
+
     if (s_fail == 0) {
-        (void)printf("[PASS] plugin: 13 组用例全部通过（与设备侧解析器回环）\n");
+        (void)printf("[PASS] plugin: 全部用例通过（与设备侧解析器回环；含 v1.6 元数据/分页）\n");
         return 0;
     }
     (void)printf("[FAIL] plugin: %d 处断言失败\n", s_fail);
