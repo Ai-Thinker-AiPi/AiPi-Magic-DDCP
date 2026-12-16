@@ -29,6 +29,18 @@
 
 /** @brief 一行的应答缓冲（与设备侧 AXK_DDCP_LINE_MAX 同口径） */
 #define AXK_DDCP_PLUGIN_LINE    (AXK_DDCP_LINE_MAX + 1U)
+/**
+ * @brief 一页构造时栈上保存的工具元数据条数上限
+ *
+ * 默认仍为协议上限 AXK_DDCP_TOOLS_MAX(8)，保持既有行为；资源紧的插件可在编译时把它降到1..8，
+ * 分页按行宽动态减少本页条数，因此只影响一次试探构造的栈占用，不改变公开API/线格式。
+ */
+#ifndef AXK_DDCP_PLUGIN_PAGE_MAX
+#define AXK_DDCP_PLUGIN_PAGE_MAX AXK_DDCP_TOOLS_MAX
+#endif
+#if (AXK_DDCP_PLUGIN_PAGE_MAX < 1U) || (AXK_DDCP_PLUGIN_PAGE_MAX > AXK_DDCP_TOOLS_MAX)
+#error "AXK_DDCP_PLUGIN_PAGE_MAX must be in 1..AXK_DDCP_TOOLS_MAX"
+#endif
 
 /**
  * @brief 一次请求的上下文：解析结果 + （可选）cJSON 树
@@ -334,7 +346,7 @@ static void axk_ddcp_plugin_u32_str(uint32_t value, char *out)
  */
 static void axk_ddcp_plugin_reply_tools(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
 {
-    axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+    axk_ddcp_tool_t tools[AXK_DDCP_PLUGIN_PAGE_MAX];
     uint32_t        n = (p->cap_cnt < (uint32_t)AXK_DDCP_TOOLS_MAX) ? p->cap_cnt : (uint32_t)AXK_DDCP_TOOLS_MAX;
     uint32_t        i;
     uint32_t        start = 0U;
@@ -354,16 +366,18 @@ static void axk_ddcp_plugin_reply_tools(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
             return;
         }
     }
-    for (i = 0U; i < n; i++) {
-        axk_ddcp_plugin_tool_from_cap(&p->caps[i], &tools[i]);
-    }
     remain = n - start;
 
-    /* 行长优先：从"剩余全部"开始试装；装不下就减一条，直到一页完整装进 512 B。
+    /* 行长优先：从 min(剩余, 栈scratch上限) 开始试装；装不下就减一条，直到一页完整装进 512 B。
+     * 每次试探只为本页候选k条重新构造元数据，避免把全量8条工具一次性放栈上。
      * 一条合法工具最坏编码也 < 512 B（见 docs/ddcp-mcp.md §8），因此 k=1 必成功。 */
-    for (k = remain; k > 0U; k--) {
+    k = (remain < (uint32_t)AXK_DDCP_PLUGIN_PAGE_MAX) ? remain : (uint32_t)AXK_DDCP_PLUGIN_PAGE_MAX;
+    for (; k > 0U; k--) {
         const char *nc = NULL;
 
+        for (i = 0U; i < k; i++) {
+            axk_ddcp_plugin_tool_from_cap(&p->caps[start + i], &tools[i]);
+        }
         next[0] = '\0';
         if ((start + k) < n) {
             axk_ddcp_plugin_u32_str(start + k, next);
@@ -371,10 +385,10 @@ static void axk_ddcp_plugin_reply_tools(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
         }
 #if AXK_DDCP_PLUGIN_HAVE_CJSON
         rc = axk_ddcp_cjson_tools_page(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json,
-                                       tools + start, k, nc, &len);
+                                       tools, k, nc, &len);
 #else
         rc = axk_ddcp_build_tools_page(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id,
-                                       tools + start, k, nc, &len);
+                                       tools, k, nc, &len);
 #endif
         if (rc == AXK_OK) {
             break;
