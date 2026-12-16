@@ -345,7 +345,7 @@ int main(void)
     cJSON_Delete(req);
 
     if (s_fail == 0) {
-        (void)printf("[PASS] cjson: 全部一致性用例通过（与零分配后端逐字节相同；含 v1.6/v1.7）\n");
+        (void)printf("[PASS] cjson: 全部一致性用例通过（与零分配后端逐字节相同；含 v1.6.x）\n");
         return 0;
     }
     (void)printf("[FAIL] cjson: %d 处断言失败\n", s_fail);

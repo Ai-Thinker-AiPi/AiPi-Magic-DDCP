@@ -1,8 +1,8 @@
 # DDCP 报文规范（沿用 MCP）
 
-> 状态：**v1.7（2026-12-16）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
+> 状态：**v1.6.1（2026-12-16）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
 > v1.6 新增：`tools/list` 工具项可选元数据（§4.4）、`serverInfo.name/version` 解析（§4.5）、`tools/list` 的 `cursor`/`nextCursor` 分页（§4.4.3）。**行上限仍是 512 B，未改。**
-> v1.7 新增：工具项可选 `working_current`（正常工作电流，mA，0..65535；§4.4.1）。行上限仍 512 B。
+> v1.6.1 新增：工具项可选 `working_current`（正常工作电流，mA，0..65535；§4.4.1）。行上限仍 512 B。
 > 实现：`include/axk/comm/axk_ddcp.h` · `src/axk_ddcp.c` · 用例 `tests/test_ddcp.c`
 > **插件端实现规范**：[ddcp-plugin-guide.md](ddcp-plugin-guide.md)（独立可读，不含设备内部细节，含参考实现与自测清单）
 
@@ -128,7 +128,7 @@ VM 能力调用 → 能力层查表 (plugin_id, cap_id)
 - `result.isError = true` 表示**工具执行失败**（业务失败），与 JSON-RPC 的 `error`（协议失败）区分。
 - `tools/list` 的响应（**紧凑档，仍禁止 `inputSchema`**）：
   `{"result":{"tools":[{"name":"3.2","description":"light.on"}]}}` 是 v1.0 老格式，仍合法。
-v1.6/v1.7 起每个工具项可带可选元数据（`kind`/`unit`/`min`/`max`/`working_current`/`desc`），一页装不下时用 `nextCursor` 分页；
+v1.6.x 起每个工具项可带可选元数据（`kind`/`unit`/`min`/`max`/`working_current`/`desc`），一页装不下时用 `nextCursor` 分页；
   字段表、约束、容错、向后兼容见 **§4.4**。`description` 作为能力别名进注册表（≤23 字节）；`name` 必须能解析成主键。
   **坏条目逐条丢弃并计数，不毁掉整次枚举**——由新入口 `axk_ddcp_parse_tools_page()`（或旧 `axk_ddcp_parse_tools*()`）完成。
 - `initialize` 的 `result.serverInfo.name/version` 由解析层给出，见 §4.5。
@@ -168,7 +168,7 @@ v1.6/v1.7 起每个工具项可带可选元数据（`kind`/`unit`/`min`/`max`/`w
 | `name` | 必须能解析成 `"p.c"`（0..255 的 plugin_id/cap_id） |
 | `description` | 能力别名（≤23 字节，可打印）；进设备能力注册表。超长/名称非法的条目整条丢弃并计 `bad_items` |
 
-v1.6/v1.7 新增 6 个**可选**字段（v1.7 加 `working_current`）：
+v1.6.x 新增 6 个**可选**字段（v1.6.1 加 `working_current`）：
 
 | 字段 | JSON 类型 | 取值 / 约束（解码后的值） | 缺省 / 非法时 |
 |---|---|---|---|
@@ -387,13 +387,13 @@ for (;;) {
 |---|---|
 | 分帧缓冲 `axk_ddcp_framer_t` | **524 B** 静态（行缓冲 513 + 计数器，含对齐） |
 | 解析结果 `axk_ddcp_msg_t` | **164 B**（v1.5: 100 B；新增两个 25 B 的 serverInfo 缓冲 + 9 B cursor 缓冲 + 3 个标志，含对齐共 +64 B） |
-| 工具项 `axk_ddcp_tool_t` | **98 B**（v1.6: 94 B，v1.5: 26 B；v1.7 再加 working_current u16 + has 标志） |
+| 工具项 `axk_ddcp_tool_t` | **98 B**（v1.6: 94 B，v1.5: 26 B；v1.6.1 再加 working_current u16 + has 标志） |
 | 分页摘要 `axk_ddcp_tools_page_t` | 28 B（4×u32 计数 + has_next + next_cursor[9]） |
 | 翻页状态 `axk_ddcp_tools_iter_t` | 12 B（cursor[9] + 3 个 u8） |
 | 堆分配 | **0** |
 | 栈占用（RV32 `-Os`，`-fstack-usage` 单帧） | v1.6 **未重测最坏总栈**：`parse_tools_common` 336 B、`parse_object` 160 B、`parse_impl` 128 B、`parse_tools_page`/`build_tools_page` 各 96 B、`put_str` 80 B（v1.5 的 672 B 基线不能直接沿用；上板前请按实际调用链复测） |
 
-> v1.6/v1.7 的固定内存代价（RV32 / ILP32，`sizeof` 实测）：`axk_ddcp_tool_t` 26 → **98 B**（v1.6 为 94 B），`axk_ddcp_msg_t` 100 → **164 B**，`framer` 仍 **524 B**（**行上限仍 512 B，未抬高**），零堆分配。设备侧常见 `axk_ddcp_tool_t tools[8]` 从 208 B → **784 B（v1.6 为 752 B；+32 B）**；AiPi-OS transport 结构体里正是这个数组（另加它自己要记的 page 计数/游标），消费方需要按固定上界重算 `sizeof(axk_ddcp_transport_t)`。插件参考实现只在应答栈上放 `tools[8]`（RV32 约 784 B）；插件侧 `axk_ddcp_plugin_cap_t` 28 → **32 B**。若栈紧可自行按已知 `cap_cnt` 缩小或改为静态缓存（参考实现未做并发保护）。
+> v1.6.x 的固定内存代价（RV32 / ILP32，`sizeof` 实测）：`axk_ddcp_tool_t` 26 → **98 B**（v1.6 为 94 B），`axk_ddcp_msg_t` 100 → **164 B**，`framer` 仍 **524 B**（**行上限仍 512 B，未抬高**），零堆分配。设备侧常见 `axk_ddcp_tool_t tools[8]` 从 208 B → **784 B（v1.6 为 752 B；+32 B）**；AiPi-OS transport 结构体里正是这个数组（另加它自己要记的 page 计数/游标），消费方需要按固定上界重算 `sizeof(axk_ddcp_transport_t)`。插件参考实现只在应答栈上放 `tools[8]`（RV32 约 784 B）；插件侧 `axk_ddcp_plugin_cap_t` 28 → **32 B**。若栈紧可自行按已知 `cap_cnt` 缩小或改为静态缓存（参考实现未做并发保护）。
 
 ### 8.2 紧凑档（MCU 侧必须遵守）
 

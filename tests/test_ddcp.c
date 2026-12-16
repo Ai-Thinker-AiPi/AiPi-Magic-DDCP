@@ -1610,7 +1610,7 @@ int main(void)
               "超过 512 B 的一页必须被 builder 拒绝（即使 cap 远大于 512）");
     }
 
-    /* 62. v1.7 工作电流参数 working_current（mA）：0/极值合法、缺省未知、非法只置未知并计数 */
+    /* 62. v1.6.1 工作电流参数 working_current（mA）：0/极值合法、缺省未知、非法只置未知并计数 */
     {
         static const char *const line =
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
@@ -1652,7 +1652,7 @@ int main(void)
         (void)memset(tools, 0, sizeof(tools));
         check(axk_ddcp_parse_tools_ex(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &cnt, &bad, &ovf)
                   == AXK_OK,
-              "旧 parse_tools_ex 应继续成功（v1.7 字段）");
+              "旧 parse_tools_ex 应继续成功（v1.6.1 字段）");
         check((cnt == 5U) && (bad == 0U) && (ovf == 0U) && (tools[1].has_working_current == 1U) &&
               (tools[1].working_current == 65535U), "旧入口也应带出 working_current");
 

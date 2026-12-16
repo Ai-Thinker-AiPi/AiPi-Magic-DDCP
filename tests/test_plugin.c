@@ -689,7 +689,7 @@ int main(void)
     }
 
     if (s_fail == 0) {
-        (void)printf("[PASS] plugin: 全部用例通过（与设备侧解析器回环；含 v1.6/v1.7 元数据/分页）\n");
+        (void)printf("[PASS] plugin: 全部用例通过（与设备侧解析器回环；含 v1.6.x 元数据/分页）\n");
         return 0;
     }
     (void)printf("[FAIL] plugin: %d 处断言失败\n", s_fail);

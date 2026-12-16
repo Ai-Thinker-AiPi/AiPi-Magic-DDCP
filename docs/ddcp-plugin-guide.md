@@ -2,7 +2,7 @@
 
 > 想先跑通再读细节：先看 [plugin-quickstart.md](plugin-quickstart.md)（15 分钟），本文是**参考手册**。
 
-> 版本：v1.7 ｜ 2026-12-16 ｜ 适用对象：插件（从机）固件与应用开发者
+> 版本：v1.6.1 ｜ 2026-12-16 ｜ 适用对象：插件（从机）固件与应用开发者
 > 设备端：AiPi-OS（MCP client） ｜ 插件端：MCP server（实现方）
 > 本文为独立实现契约，不含设备内部实现细节。
 
@@ -121,7 +121,7 @@ v1.0 老格式应答（仍合法；2 项，实测 126 字节）：
 {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"3.1","description":"light.on"},{"name":"3.2","description":"light.off"}]}}
 ```
 
-v1.6/v1.7 带全部元数据的工具项示例：
+v1.6.x 带全部元数据的工具项示例：
 
 ```json
 {"name":"3.2","description":"light.on","kind":"actuator","unit":"%","min":0,"max":100,"working_current":20,"desc":"灯亮度：0=关，100=最亮"}
@@ -296,7 +296,7 @@ printf '%s\n' '<请求>' | ./plugin_skeleton
 | T12 | v1.6：老格式（仅 name+description）或部分元数据 | 老格式仍合法；缺的字段为“未知”（`has_*=0`），不被填默认值 |
 | T13 | v1.6：未知 kind、超长/含控制字符的 unit/desc、min>max、非法 cursor | 非法字段置未知且不丢工具（设备计 `meta_invalid`）；非法 cursor 回 `-32602`；不崩溃、不死循环 |
 | T14 | v1.6：`initialize` 的 serverInfo 中英文/引号转义/缺失/超 24 B | 设备解析出 name/version（或标志=未知）；握手不因缺 serverInfo 失败 |
-| T15 | v1.7：工具带 `working_current`（含 0、65535、缺省、负数/越界/非整数） | 合法值还原，缺省/非法为未知且不丢工具；与能力自身的 unit/min/max 独立 |
+| T15 | v1.6.1：工具带 `working_current`（含 0、65535、缺省、负数/越界/非整数） | 合法值还原，缺省/非法为未知且不丢工具；与能力自身的 unit/min/max 独立 |
 
 ### 7.4 报文字节基线
 
