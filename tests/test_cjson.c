@@ -107,7 +107,7 @@ int main(void)
 
     /* 4b. v1.6 tools/list 一页：全元数据 + nextCursor + 引号/反斜杠/控制字符转义 */
     {
-        axk_ddcp_tool_t mt[2];
+        axk_ddcp_tool_t mt[3];
 
         (void)memset(mt, 0, sizeof(mt));
         mt[0].plugin_id = 3U;
@@ -138,14 +138,20 @@ int main(void)
         mt[1].max = 5;
         mt[1].has_working_current = 1U;
         mt[1].working_current = 0U;
+        mt[2].plugin_id = 3U;
+        mt[2].cap_id = 3U;
+        (void)strncpy(mt[2].name, "light.nc", sizeof(mt[2].name) - 1U);
+        mt[2].has_working_current = 1U;
+        mt[2].working_current_nc = 1U;
 
-        check(axk_ddcp_cjson_tools_page(a, (uint32_t)sizeof(a), req, mt, 2U, "a\"b\\c", &la) == AXK_OK,
+        check(axk_ddcp_cjson_tools_page(a, (uint32_t)sizeof(a), req, mt, 3U, "a\"b\\c", &la) == AXK_OK,
               "cJSON 组装带元数据/nextCursor 的 tools 失败");
-        check(axk_ddcp_build_tools_page(b, (uint32_t)sizeof(b), 7U, mt, 2U, "a\"b\\c", &lb) == AXK_OK,
+        check(axk_ddcp_build_tools_page(b, (uint32_t)sizeof(b), 7U, mt, 3U, "a\"b\\c", &lb) == AXK_OK,
               "默认后端组装带元数据/nextCursor 的 tools 失败");
         check((la == lb) && (memcmp(a, b, la) == 0), "v1.6 tools/list 页两个后端应逐字节一致");
         check((strstr(a, "\"kind\":\"actuator\"") != NULL) && (strstr(a, "\"nextCursor\":") != NULL) &&
               (strstr(a, "\"working_current\":65535") != NULL) && (strstr(a, "\"working_current\":0") != NULL) &&
+              (strstr(a, "\"working_current\":\"NC\"") != NULL) &&
               (strstr(a, "\\\"") != NULL) && (strstr(a, "\\\\") != NULL),
               "cJSON 输出应包含 kind/nextCursor 与一致的引号/反斜杠转义");
     }

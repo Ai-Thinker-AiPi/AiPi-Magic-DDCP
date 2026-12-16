@@ -121,7 +121,7 @@ static const axk_ddcp_plugin_cap_t s_rich_caps[] = {
         .plugin_id = 7U, .cap_id = 3U, .alias = "mode.set", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_INTERACTION, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "", .desc = "a\"b\\c" "中文",
-        .min = 7, .max = 7, .has_working_current = 1U, .working_current = 0U,
+        .min = 7, .max = 7, .has_working_current = 1U, .working_current_nc = 1U, .working_current = 0U,
     },
     {
         .plugin_id = 7U, .cap_id = 4U, .alias = "motor.rpm", .exec = cap_inc,
@@ -152,7 +152,7 @@ static const axk_ddcp_plugin_cap_t s_rich_caps[] = {
         .plugin_id = 7U, .cap_id = 8U, .alias = "sample.ms", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_CONTROL, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "ms", .desc = "采样周期（毫秒）",
-        .min = 0, .max = 1000, .has_working_current = 1U, .working_current = 20U,
+        .min = 0, .max = 1000, .has_working_current = 1U, .working_current = 0U,
     },
 };
 
@@ -560,8 +560,14 @@ int main(void)
             check((got[i].has_min == 1U) && (got[i].min == c->min), "min 应一致");
             check((got[i].has_max == 1U) && (got[i].max == c->max), "max 应一致");
             check((got[i].has_desc == 1U) && (strcmp(got[i].desc, c->desc) == 0), "desc 应一致（含转义还原）");
-            check((got[i].has_working_current == 1U) && (got[i].working_current == c->working_current),
-                  "working_current 应一致（mA，0/65535 边界都保留）");
+            check(got[i].has_working_current == 1U, "working_current 应已声明");
+            if (c->working_current_nc != 0U) {
+                check((got[i].working_current_nc == 1U) && (got[i].working_current == 0U),
+                      "NC 不检测状态应往返保留（输出字符串 NC）");
+            } else {
+                check((got[i].working_current_nc == 0U) && (got[i].working_current == c->working_current),
+                      "working_current 数值应一致（mA，0/65535 边界都保留）");
+            }
         }
     }
 
@@ -676,7 +682,8 @@ int main(void)
                   (tools[1].has_unit == 1U) && (tools[1].unit[0] == '\0') &&
                   (tools[1].has_min == 1U) && (tools[1].min == -1) && (tools[1].has_max == 0U) &&
                   (tools[1].has_desc == 1U) && (strcmp(tools[1].desc, "混合") == 0) &&
-                  (tools[1].has_working_current == 1U) && (tools[1].working_current == 0U),
+                  (tools[1].has_working_current == 1U) && (tools[1].working_current_nc == 0U) &&
+                  (tools[1].working_current == 0U),
                   "5.2 部分字段：kind/空 unit/min/desc/working_current=0 已知，max 未知");
             check((tools[2].has_kind == 0U) && (tools[2].has_unit == 0U) && (tools[2].has_min == 0U) &&
                   (tools[2].has_max == 0U) && (tools[2].has_desc == 0U) && (tools[2].has_working_current == 0U) &&

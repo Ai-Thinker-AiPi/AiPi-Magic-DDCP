@@ -1347,21 +1347,39 @@ static int32_t axk_ddcp_parse_tool_item(axk_ddcp_json_t *j, axk_ddcp_tool_t *too
                 (*meta_invalid)++;
             }
         } else if ((key_len == 15U) && (memcmp(key, "working_current", 15U) == 0)) {
-            int32_t v = 0;
-            const char *save = j->p;
-
             tool->has_working_current = 0U;
             tool->working_current = 0U;
-            if ((axk_ddcp_json_int(j, &v) == AXK_OK) &&
-                (v >= 0) && (v <= (int32_t)AXK_DDCP_WORKING_CURRENT_MAX)) {
-                tool->working_current = (uint16_t)v;
-                tool->has_working_current = 1U;
-            } else {
-                j->p = save;
-                if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+            tool->working_current_nc = 0U;
+            if ((j->p < j->end) && (*j->p == '"')) {
+                char     wtxt[4];
+                uint32_t wlen = 0U;
+                int32_t  wrc = axk_ddcp_json_string(j, wtxt, (uint32_t)sizeof(wtxt), &wlen);
+
+                if (wrc == AXK_ERROR) {
                     return AXK_ERROR;
                 }
-                (*meta_invalid)++;
+                if ((wrc == AXK_DDCP_STR_OK) && (wlen == 2U) &&
+                    (memcmp(wtxt, AXK_DDCP_WORKING_CURRENT_NC, 2U) == 0)) {
+                    tool->has_working_current = 1U;
+                    tool->working_current_nc = 1U;      /* 明确：NC = 不检测状态 */
+                } else {
+                    (*meta_invalid)++;                  /* 其他字符串/超长 → 未知 */
+                }
+            } else {
+                int32_t v = 0;
+                const char *save = j->p;
+
+                if ((axk_ddcp_json_int(j, &v) == AXK_OK) &&
+                    (v >= 0) && (v <= (int32_t)AXK_DDCP_WORKING_CURRENT_MAX)) {
+                    tool->working_current = (uint16_t)v;
+                    tool->has_working_current = 1U;
+                } else {
+                    j->p = save;
+                    if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                        return AXK_ERROR;
+                    }
+                    (*meta_invalid)++;
+                }
             }
         } else if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
             return AXK_ERROR;
@@ -2545,8 +2563,14 @@ int32_t axk_ddcp_build_tools_page(char *out, uint32_t cap, uint16_t id, const ax
         }
         /* 工作电流：固定单位 mA；has=0（未知）时不输出，0 mA 是合法声明值 */
         if (tools[i].has_working_current != 0U) {
-            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"working_current\":") != AXK_OK) ||
-                (axk_ddcp_put_int(out, cap, &pos, (int32_t)tools[i].working_current) != AXK_OK)) {
+            if (axk_ddcp_put_lit(out, cap, &pos, ",\"working_current\":") != AXK_OK) {
+                return AXK_ERROR;
+            }
+            if (tools[i].working_current_nc != 0U) {
+                if (axk_ddcp_put_lit(out, cap, &pos, "\"NC\"") != AXK_OK) {
+                    return AXK_ERROR;
+                }
+            } else if (axk_ddcp_put_int(out, cap, &pos, (int32_t)tools[i].working_current) != AXK_OK) {
                 return AXK_ERROR;
             }
         }

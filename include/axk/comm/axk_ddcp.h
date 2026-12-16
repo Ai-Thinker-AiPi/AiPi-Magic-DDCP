@@ -89,6 +89,9 @@
 /** @brief 工具元数据 `working_current` 上限（mA；0..65535） */
 #define AXK_DDCP_WORKING_CURRENT_MAX 65535U
 
+/** @brief `working_current` 的特殊字符串值：明确表示「不检测状态」（不是未知，也不是 0 mA） */
+#define AXK_DDCP_WORKING_CURRENT_NC "NC"
+
 /** @brief serverInfo.name / serverInfo.version 各自最大字节数（UTF-8 解码后，不含结尾零） */
 #define AXK_DDCP_SERVER_INFO_MAX 24U
 
@@ -369,8 +372,9 @@ typedef struct axk_ddcp_tool {
     int16_t max;                        /**< 量程上界（has_max=1 时有效） */
     char    unit[AXK_DDCP_UNIT_MAX + 1U]; /**< 单位文本（has_unit=1 时有效，NUL 结尾） */
     char    desc[AXK_DDCP_DESC_MAX + 1U]; /**< 具体说明（has_desc=1 时有效，NUL 结尾） */
-    uint16_t working_current;           /**< 正常工作电流，单位 mA（0..65535；has_working_current=1 时有效） */
-    uint8_t has_working_current;        /**< 1 表示 working_current 给出且合法；0 = 未知 */
+    uint16_t working_current;           /**< 正常工作电流，单位 mA（0..65535；has_working_current=1 且 working_current_nc=0 时有效） */
+    uint8_t has_working_current;        /**< 1 表示 working_current 给出且合法（数值或 "NC"）；0 = 未知 */
+    uint8_t working_current_nc;         /**< 1 = 明确声明为不检测状态（wire 值 "NC"）；需 has_working_current=1，此时 working_current=0 */
 } axk_ddcp_tool_t;
 
 /**

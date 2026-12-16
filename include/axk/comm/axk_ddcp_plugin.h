@@ -34,6 +34,7 @@
  *       - `min`/`max` 用独立的 `has_min`/`has_max` 标志（0 是合法值，不能拿 0 当"未知"）；
  *       - 两个都给出但 `min > max` → 整段区间按未知处理（两个字段都不输出）；
  *       - `working_current` 用 `has_working_current` 标志（0 mA 是合法值，不能拿 0 当"未知"）；
+ *         `working_current_nc=1`（且 has=1）表示「NC / 不检测状态」，此时数值被忽略；
  *       - 非法的元数据值只让该字段按未知输出，不会让能力登记失败。
  */
 typedef struct axk_ddcp_plugin_cap {
@@ -57,8 +58,9 @@ typedef struct axk_ddcp_plugin_cap {
     const char *desc;                       /**< 具体说明（≤48 字节）；NULL = 未知 */
     int16_t  min;                           /**< 量程下界（has_min=1 时有效） */
     int16_t  max;                           /**< 量程上界（has_max=1 时有效） */
-    uint8_t  has_working_current;           /**< 1 表示声明了 working_current */
-    uint16_t working_current;               /**< 正常工作电流（mA，0..AXK_DDCP_WORKING_CURRENT_MAX）；仅 has_working_current=1 时有效 */
+    uint8_t  has_working_current;           /**< 1 表示声明了 working_current（数值或 NC） */
+    uint8_t  working_current_nc;            /**< 1 = 声明为 NC / 不检测状态（需 has_working_current=1；数值被忽略） */
+    uint16_t working_current;               /**< 正常工作电流（mA，0..AXK_DDCP_WORKING_CURRENT_MAX）；仅 has_working_current=1 且 nc=0 时有效 */
 } axk_ddcp_plugin_cap_t;
 
 /**

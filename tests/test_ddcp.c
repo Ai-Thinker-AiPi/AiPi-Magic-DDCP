@@ -1610,7 +1610,7 @@ int main(void)
               "超过 512 B 的一页必须被 builder 拒绝（即使 cap 远大于 512）");
     }
 
-    /* 62. v1.6.1 工作电流参数 working_current（mA）：0/极值合法、缺省未知、非法只置未知并计数 */
+    /* 62. v1.6.1/v1.6.2 工作电流参数 working_current：数值/NC 合法、缺省未知、非法只置未知并计数 */
     {
         static const char *const line =
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
@@ -1619,53 +1619,88 @@ int main(void)
             "{\"name\":\"4.3\",\"description\":\"c\",\"working_current\":20},"
             "{\"name\":\"4.4\",\"description\":\"d\",\"kind\":\"sensor\"},"
             "{\"name\":\"4.5\",\"description\":\"e\",\"unit\":\"mA\",\"min\":0,\"max\":1000,"
-            "\"working_current\":350}]}}";
+            "\"working_current\":350},"
+            "{\"name\":\"4.11\",\"description\":\"k\",\"working_current\":\"NC\"}]}}";
         static const char *const badline =
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
             "{\"name\":\"4.6\",\"description\":\"f\",\"working_current\":-1},"
             "{\"name\":\"4.7\",\"description\":\"g\",\"working_current\":65536},"
             "{\"name\":\"4.8\",\"description\":\"h\",\"working_current\":\"20\"},"
             "{\"name\":\"4.9\",\"description\":\"i\",\"working_current\":1.5},"
-            "{\"name\":\"4.10\",\"description\":\"j\",\"working_current\":null}]}}";
+            "{\"name\":\"4.10\",\"description\":\"j\",\"working_current\":null},"
+            "{\"name\":\"4.12\",\"description\":\"l\",\"working_current\":\"nc\"},"
+            "{\"name\":\"4.13\",\"description\":\"m\",\"working_current\":\"NC \"}]}}";
         axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
         axk_ddcp_tools_page_t page;
+        axk_ddcp_tool_t nc_in;
+        axk_ddcp_tool_t nc_out[1];
+        char ncbuf[512];
+        uint32_t nclen = 0U;
         uint32_t cnt = 0U, bad = 9U, ovf = 9U;
         uint32_t i;
 
         check(axk_ddcp_parse_tools_page(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
               "working_current 用例应解析成功");
-        check((page.count == 5U) && (page.bad_items == 0U) && (page.overflow == 0U) && (page.meta_invalid == 0U),
+        check((page.count == 6U) && (page.bad_items == 0U) && (page.overflow == 0U) && (page.meta_invalid == 0U),
               "working_current 合法值不丢工具、不计非法");
-        check((tools[0].has_working_current == 1U) && (tools[0].working_current == 0U),
+        check((tools[0].has_working_current == 1U) && (tools[0].working_current_nc == 0U) &&
+              (tools[0].working_current == 0U),
               "working_current=0 是合法声明值（has=1）");
-        check((tools[1].has_working_current == 1U) && (tools[1].working_current == 65535U),
+        check((tools[1].has_working_current == 1U) && (tools[1].working_current_nc == 0U) &&
+              (tools[1].working_current == 65535U),
               "working_current=65535（上限）应接受");
-        check((tools[2].has_working_current == 1U) && (tools[2].working_current == 20U), "working_current=20");
-        check((tools[3].has_working_current == 0U) && (tools[3].working_current == 0U),
-              "缺 working_current → 未知（has=0）");
+        check((tools[2].has_working_current == 1U) && (tools[2].working_current_nc == 0U) &&
+              (tools[2].working_current == 20U), "working_current=20");
+        check((tools[3].has_working_current == 0U) && (tools[3].working_current_nc == 0U) &&
+              (tools[3].working_current == 0U), "缺 working_current → 未知（has=0）");
         check((tools[4].has_working_current == 1U) && (tools[4].working_current == 350U) &&
               (tools[4].has_unit == 1U) && (strcmp(tools[4].unit, "mA") == 0) &&
               (tools[4].has_min == 1U) && (tools[4].min == 0) && (tools[4].has_max == 1U) &&
               (tools[4].max == 1000), "working_current 与能力自身 unit/min/max 独立并存");
+        check((tools[5].has_working_current == 1U) && (tools[5].working_current_nc == 1U) &&
+              (tools[5].working_current == 0U),
+              "working_current 字符串 \"NC\" = 已声明的「不检测状态」（与未知/0mA 区分）");
 
         /* 旧入口也把新字段填进 axk_ddcp_tool_t（签名不变） */
         (void)memset(tools, 0, sizeof(tools));
         check(axk_ddcp_parse_tools_ex(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &cnt, &bad, &ovf)
                   == AXK_OK,
               "旧 parse_tools_ex 应继续成功（v1.6.1 字段）");
-        check((cnt == 5U) && (bad == 0U) && (ovf == 0U) && (tools[1].has_working_current == 1U) &&
-              (tools[1].working_current == 65535U), "旧入口也应带出 working_current");
+        check((cnt == 6U) && (bad == 0U) && (ovf == 0U) && (tools[1].has_working_current == 1U) &&
+              (tools[1].working_current == 65535U) && (tools[5].has_working_current == 1U) &&
+              (tools[5].working_current_nc == 1U), "旧入口也应带出 working_current 数值与 NC 状态");
 
         check(axk_ddcp_parse_tools_page(badline, (uint32_t)strlen(badline), tools, AXK_DDCP_TOOLS_MAX, &page)
                   == AXK_OK, "非法 working_current 不应让整页失败");
-        check((page.count == 5U) && (page.bad_items == 0U) && (page.meta_invalid == 5U),
-              "5 种非法 working_current 各计一次 meta_invalid，工具全保留");
-        for (i = 0U; i < 5U; i++) {
-            check((tools[i].has_working_current == 0U) && (tools[i].working_current == 0U),
+        check((page.count == 7U) && (page.bad_items == 0U) && (page.meta_invalid == 7U),
+              "7 种非法 working_current（含小写/带空格字符串）各计一次 meta_invalid，工具全保留");
+        for (i = 0U; i < 7U; i++) {
+            check((tools[i].has_working_current == 0U) && (tools[i].working_current_nc == 0U) &&
+                  (tools[i].working_current == 0U),
                   "非法 working_current 应按未知且值清零");
         }
         check((tools[0].plugin_id == 4U) && (tools[0].cap_id == 6U) && (tools[4].cap_id == 10U),
               "非法 working_current 后工具主键仍正确（4.10 的 cap_id=10）");
+
+        /* 构造端 NC 往返：有 NC 标记时输出 "working_current":"NC" */
+        (void)memset(&nc_in, 0, sizeof(nc_in));
+        nc_in.plugin_id = 4U;
+        nc_in.cap_id = 1U;
+        (void)strncpy(nc_in.name, "nc.read", sizeof(nc_in.name) - 1U);
+        nc_in.has_working_current = 1U;
+        nc_in.working_current_nc = 1U;
+        check((axk_ddcp_build_tools_page(ncbuf, (uint32_t)sizeof(ncbuf), 5U, &nc_in, 1U, NULL, &nclen) == AXK_OK) &&
+              (strstr(ncbuf, "\"working_current\":\"NC\"") != NULL),
+              "NC 状态构造应输出字符串 \"NC\"");
+        check((axk_ddcp_parse_tools_page(ncbuf, nclen, nc_out, 1U, &page) == AXK_OK) &&
+              (nc_out[0].has_working_current == 1U) && (nc_out[0].working_current_nc == 1U) &&
+              (nc_out[0].working_current == 0U), "NC 往返解析应恢复为不检测状态");
+        nc_in.has_working_current = 0U;      /* has=0 时不看 nc，结果应为未知 */
+        check((axk_ddcp_build_tools_page(ncbuf, (uint32_t)sizeof(ncbuf), 5U, &nc_in, 1U, NULL, &nclen) == AXK_OK) &&
+              (strstr(ncbuf, "working_current") == NULL) &&
+              (axk_ddcp_parse_tools_page(ncbuf, nclen, nc_out, 1U, &page) == AXK_OK) &&
+              (nc_out[0].has_working_current == 0U) && (nc_out[0].working_current_nc == 0U),
+              "has=0 时 nc 位被忽略，输出未知而非 NC");
     }
 
     if (s_axk_fail_cnt != 0) {
