@@ -26,13 +26,14 @@
 /**
  * @brief 一条能力
  *
- * @note 元数据字段全部可选：**零初始化即表示未知**。v1.6 扩大了本结构体：必须用新头文件重新编译，
+ * @note 元数据字段全部可选：**零初始化即表示未知**。v1.6/v1.7 扩大了本结构体：必须用新头文件重新编译，
  *       旧二进制布局与 v1.5 不兼容；只写前四个字段的老位置初始化会触发
  *       -Wmissing-field-initializers（严格告警下可能编译失败），请改用指定初始化器或补全末尾零。
  *       - `kind` 仅在 `has_kind=1` 且取值为 AXK_DDCP_TOOL_KIND_* 0..4 时输出；
  *       - `unit`/`desc` 为 NULL = 未知；`unit=""` 表示已知空串（无量纲）；
  *       - `min`/`max` 用独立的 `has_min`/`has_max` 标志（0 是合法值，不能拿 0 当"未知"）；
  *       - 两个都给出但 `min > max` → 整段区间按未知处理（两个字段都不输出）；
+ *       - `working_current` 用 `has_working_current` 标志（0 mA 是合法值，不能拿 0 当"未知"）；
  *       - 非法的元数据值只让该字段按未知输出，不会让能力登记失败。
  */
 typedef struct axk_ddcp_plugin_cap {
@@ -56,6 +57,8 @@ typedef struct axk_ddcp_plugin_cap {
     const char *desc;                       /**< 具体说明（≤48 字节）；NULL = 未知 */
     int16_t  min;                           /**< 量程下界（has_min=1 时有效） */
     int16_t  max;                           /**< 量程上界（has_max=1 时有效） */
+    uint8_t  has_working_current;           /**< 1 表示声明了 working_current */
+    uint16_t working_current;               /**< 正常工作电流（mA，0..AXK_DDCP_WORKING_CURRENT_MAX）；仅 has_working_current=1 时有效 */
 } axk_ddcp_plugin_cap_t;
 
 /**

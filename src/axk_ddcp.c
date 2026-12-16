@@ -113,9 +113,11 @@ static int32_t axk_ddcp_cursor_ok(const char *s, uint32_t len)
  * @return    int 1 合法，0 含 0x00..0x1F 或 0x7F
  * @note 只按字节禁止 ASCII 控制字符；不校验 UTF-8 良构性（与既有字符串字节直通口径一致）。
  *       这是行宽保证的一部分：控制字符按 JSON 要膨胀到 6 字节（\u00xx），若放行会让
- *       「满字段工具 + nextCursor」超过 512 B 的单行上限（实测 526 B）。禁止后最坏
+ *       「满字段工具 + nextCursor」超过 512 B 的单行上限（v1.6 实测 526 B；v1.7 加
+ *       working_current 后约 550 B）。禁止后最坏
  *       （alias 23 个引号、unit 8 个引号、desc 48 个引号、kind=interaction、8 字节引号
- *       游标）才 342 B < 512 B。引号/反斜杠仍然允许并按 JSON 规则转义。
+ *       游标）v1.6 实测 342 B、v1.7 含 working_current=65535 实测 366 B，均 < 512 B。
+ *       引号/反斜杠仍然允许并按 JSON 规则转义。
  */
 static int32_t axk_ddcp_meta_text_ok(const char *s, uint32_t len)
 {
@@ -1344,6 +1346,23 @@ static int32_t axk_ddcp_parse_tool_item(axk_ddcp_json_t *j, axk_ddcp_tool_t *too
                 }
                 (*meta_invalid)++;
             }
+        } else if ((key_len == 15U) && (memcmp(key, "working_current", 15U) == 0)) {
+            int32_t v = 0;
+            const char *save = j->p;
+
+            tool->has_working_current = 0U;
+            tool->working_current = 0U;
+            if ((axk_ddcp_json_int(j, &v) == AXK_OK) &&
+                (v >= 0) && (v <= (int32_t)AXK_DDCP_WORKING_CURRENT_MAX)) {
+                tool->working_current = (uint16_t)v;
+                tool->has_working_current = 1U;
+            } else {
+                j->p = save;
+                if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+                (*meta_invalid)++;
+            }
         } else if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
             return AXK_ERROR;
         }
@@ -2521,6 +2540,13 @@ int32_t axk_ddcp_build_tools_page(char *out, uint32_t cap, uint16_t id, const ax
         if ((range_bad == 0U) && (tools[i].has_max != 0U)) {
             if ((axk_ddcp_put_lit(out, cap, &pos, ",\"max\":") != AXK_OK) ||
                 (axk_ddcp_put_int(out, cap, &pos, (int32_t)tools[i].max) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        /* 工作电流：固定单位 mA；has=0（未知）时不输出，0 mA 是合法声明值 */
+        if (tools[i].has_working_current != 0U) {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"working_current\":") != AXK_OK) ||
+                (axk_ddcp_put_int(out, cap, &pos, (int32_t)tools[i].working_current) != AXK_OK)) {
                 return AXK_ERROR;
             }
         }

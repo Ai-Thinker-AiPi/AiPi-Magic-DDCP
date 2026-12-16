@@ -1241,6 +1241,7 @@ int main(void)
         const char *p_unit;
         const char *p_min;
         const char *p_max;
+        const char *p_wc;
         const char *p_dsc;
 
         (void)memset(tools, 0, sizeof(tools));
@@ -1255,6 +1256,8 @@ int main(void)
         tools[0].min = -32768;
         tools[0].has_max = 1U;
         tools[0].max = 32767;
+        tools[0].has_working_current = 1U;
+        tools[0].working_current = 50U;
         tools[0].has_desc = 1U;
         (void)strncpy(tools[0].desc, "距离", sizeof(tools[0].desc) - 1U);
         tools[1].plugin_id = 1U;
@@ -1272,11 +1275,13 @@ int main(void)
         p_unit = strstr(buf, "\"unit\":\"mA\"");
         p_min = strstr(buf, "\"min\":-32768");
         p_max = strstr(buf, "\"max\":32767");
+        p_wc = strstr(buf, "\"working_current\":50");
         p_dsc = strstr(buf, "\"desc\":\"距离\"");
         check((p_desc != NULL) && (p_kind != NULL) && (p_unit != NULL) && (p_min != NULL) &&
-              (p_max != NULL) && (p_dsc != NULL), "全部元数据字段都应出现在 wire 上");
+              (p_max != NULL) && (p_wc != NULL) && (p_dsc != NULL), "全部元数据字段都应出现在 wire 上");
         check((p_desc < p_kind) && (p_kind < p_unit) && (p_unit < p_min) &&
-              (p_min < p_max) && (p_max < p_dsc), "字段顺序应为 description,kind,unit,min,max,desc");
+              (p_min < p_max) && (p_max < p_wc) && (p_wc < p_dsc),
+              "字段顺序应为 description,kind,unit,min,max,working_current,desc");
 
         check(axk_ddcp_parse_tools_page(buf, len, out, 2U, &page) == AXK_OK, "单页应可解析");
         check((page.count == 2U) && (page.has_next == 1U) && (strcmp(page.next_cursor, "2") == 0) &&
@@ -1285,10 +1290,11 @@ int main(void)
               (out[0].has_unit == 1U) && (strcmp(out[0].unit, "mA") == 0) &&
               (out[0].has_min == 1U) && (out[0].min == -32768) &&
               (out[0].has_max == 1U) && (out[0].max == 32767) &&
+              (out[0].has_working_current == 1U) && (out[0].working_current == 50U) &&
               (out[0].has_desc == 1U) && (strcmp(out[0].desc, "距离") == 0), "第 1 条元数据一致");
         check((out[1].has_kind == 1U) && (out[1].kind == AXK_DDCP_TOOL_KIND_COMPUTE) &&
               (out[1].has_unit == 0U) && (out[1].has_min == 0U) && (out[1].has_max == 0U) &&
-              (out[1].has_desc == 0U), "第 2 条只带 kind，其余未知");
+              (out[1].has_desc == 0U) && (out[1].has_working_current == 0U), "第 2 条只带 kind，其余未知");
 
         check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 9U, tools, 2U, NULL, &len) == AXK_OK,
               "最后一页不带 nextCursor 应可组装");
@@ -1580,6 +1586,8 @@ int main(void)
         in.min = -32768;
         in.has_max = 1U;
         in.max = -32768;
+        in.has_working_current = 1U;
+        in.working_current = 65535U;
         in.has_desc = 1U;
         (void)memcpy(in.desc, q48, 48U);
 
@@ -1592,13 +1600,72 @@ int main(void)
         check((out[0].has_kind == 1U) && (out[0].kind == AXK_DDCP_TOOL_KIND_INTERACTION) &&
               (out[0].has_unit == 1U) && (strcmp(out[0].unit, q8) == 0) &&
               (out[0].has_min == 1U) && (out[0].min == -32768) && (out[0].has_max == 1U) &&
-              (out[0].max == -32768) && (out[0].has_desc == 1U) && (strcmp(out[0].desc, q48) == 0) &&
+              (out[0].max == -32768) && (out[0].has_working_current == 1U) &&
+              (out[0].working_current == 65535U) && (out[0].has_desc == 1U) && (strcmp(out[0].desc, q48) == 0) &&
               (strcmp(out[0].name, q23) == 0), "最坏页全部字段应还原");
 
         two[0] = in;
         two[1] = in;
         check(axk_ddcp_build_tools_page(buf, (uint32_t)sizeof(buf), 1U, two, 2U, q8, &len) == AXK_ERROR,
               "超过 512 B 的一页必须被 builder 拒绝（即使 cap 远大于 512）");
+    }
+
+    /* 62. v1.7 工作电流参数 working_current（mA）：0/极值合法、缺省未知、非法只置未知并计数 */
+    {
+        static const char *const line =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
+            "{\"name\":\"4.1\",\"description\":\"a\",\"working_current\":0},"
+            "{\"name\":\"4.2\",\"description\":\"b\",\"working_current\":65535},"
+            "{\"name\":\"4.3\",\"description\":\"c\",\"working_current\":20},"
+            "{\"name\":\"4.4\",\"description\":\"d\",\"kind\":\"sensor\"},"
+            "{\"name\":\"4.5\",\"description\":\"e\",\"unit\":\"mA\",\"min\":0,\"max\":1000,"
+            "\"working_current\":350}]}}";
+        static const char *const badline =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
+            "{\"name\":\"4.6\",\"description\":\"f\",\"working_current\":-1},"
+            "{\"name\":\"4.7\",\"description\":\"g\",\"working_current\":65536},"
+            "{\"name\":\"4.8\",\"description\":\"h\",\"working_current\":\"20\"},"
+            "{\"name\":\"4.9\",\"description\":\"i\",\"working_current\":1.5},"
+            "{\"name\":\"4.10\",\"description\":\"j\",\"working_current\":null}]}}";
+        axk_ddcp_tool_t tools[AXK_DDCP_TOOLS_MAX];
+        axk_ddcp_tools_page_t page;
+        uint32_t cnt = 0U, bad = 9U, ovf = 9U;
+        uint32_t i;
+
+        check(axk_ddcp_parse_tools_page(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &page) == AXK_OK,
+              "working_current 用例应解析成功");
+        check((page.count == 5U) && (page.bad_items == 0U) && (page.overflow == 0U) && (page.meta_invalid == 0U),
+              "working_current 合法值不丢工具、不计非法");
+        check((tools[0].has_working_current == 1U) && (tools[0].working_current == 0U),
+              "working_current=0 是合法声明值（has=1）");
+        check((tools[1].has_working_current == 1U) && (tools[1].working_current == 65535U),
+              "working_current=65535（上限）应接受");
+        check((tools[2].has_working_current == 1U) && (tools[2].working_current == 20U), "working_current=20");
+        check((tools[3].has_working_current == 0U) && (tools[3].working_current == 0U),
+              "缺 working_current → 未知（has=0）");
+        check((tools[4].has_working_current == 1U) && (tools[4].working_current == 350U) &&
+              (tools[4].has_unit == 1U) && (strcmp(tools[4].unit, "mA") == 0) &&
+              (tools[4].has_min == 1U) && (tools[4].min == 0) && (tools[4].has_max == 1U) &&
+              (tools[4].max == 1000), "working_current 与能力自身 unit/min/max 独立并存");
+
+        /* 旧入口也把新字段填进 axk_ddcp_tool_t（签名不变） */
+        (void)memset(tools, 0, sizeof(tools));
+        check(axk_ddcp_parse_tools_ex(line, (uint32_t)strlen(line), tools, AXK_DDCP_TOOLS_MAX, &cnt, &bad, &ovf)
+                  == AXK_OK,
+              "旧 parse_tools_ex 应继续成功（v1.7 字段）");
+        check((cnt == 5U) && (bad == 0U) && (ovf == 0U) && (tools[1].has_working_current == 1U) &&
+              (tools[1].working_current == 65535U), "旧入口也应带出 working_current");
+
+        check(axk_ddcp_parse_tools_page(badline, (uint32_t)strlen(badline), tools, AXK_DDCP_TOOLS_MAX, &page)
+                  == AXK_OK, "非法 working_current 不应让整页失败");
+        check((page.count == 5U) && (page.bad_items == 0U) && (page.meta_invalid == 5U),
+              "5 种非法 working_current 各计一次 meta_invalid，工具全保留");
+        for (i = 0U; i < 5U; i++) {
+            check((tools[i].has_working_current == 0U) && (tools[i].working_current == 0U),
+                  "非法 working_current 应按未知且值清零");
+        }
+        check((tools[0].plugin_id == 4U) && (tools[0].cap_id == 6U) && (tools[4].cap_id == 10U),
+              "非法 working_current 后工具主键仍正确（4.10 的 cap_id=10）");
     }
 
     if (s_axk_fail_cnt != 0) {

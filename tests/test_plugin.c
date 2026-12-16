@@ -109,50 +109,50 @@ static const axk_ddcp_plugin_cap_t s_rich_caps[] = {
         .plugin_id = 7U, .cap_id = 1U, .alias = "temp.read", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_SENSOR, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "\xC2\xB0" "C", .desc = "环境温度",
-        .min = -32768, .max = 32767,
+        .min = -32768, .max = 32767, .has_working_current = 1U, .working_current = 5U,
     },
     {
         .plugin_id = 7U, .cap_id = 2U, .alias = "light.duty", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_ACTUATOR, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "%", .desc = "灯亮度：0=关，100=最亮",
-        .min = 0, .max = 100,
+        .min = 0, .max = 100, .has_working_current = 1U, .working_current = 120U,
     },
     {
         .plugin_id = 7U, .cap_id = 3U, .alias = "mode.set", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_INTERACTION, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "", .desc = "a\"b\\c" "中文",
-        .min = 7, .max = 7,
+        .min = 7, .max = 7, .has_working_current = 1U, .working_current = 0U,
     },
     {
         .plugin_id = 7U, .cap_id = 4U, .alias = "motor.rpm", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_CONTROL, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "rpm",
         .desc = "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx" "xxxxxxxx",
-        .min = 0, .max = 32767,
+        .min = 0, .max = 32767, .has_working_current = 1U, .working_current = 65535U,
     },
     {
         .plugin_id = 7U, .cap_id = 5U, .alias = "calc.value", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_COMPUTE, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "\xC2\xB0" "C12345", .desc = "计算值：0=正常",
-        .min = -32768, .max = -32768,
+        .min = -32768, .max = -32768, .has_working_current = 1U, .working_current = 1500U,
     },
     {
         .plugin_id = 7U, .cap_id = 6U, .alias = "adc.mv", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_SENSOR, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "mV", .desc = "说明含引号\"与反斜杠\\结束",
-        .min = -32768, .max = 32767,
+        .min = -32768, .max = 32767, .has_working_current = 1U, .working_current = 35U,
     },
     {
         .plugin_id = 7U, .cap_id = 7U, .alias = "motor.hz", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_ACTUATOR, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "Hz", .desc = "电机转速（每分钟转数）",
-        .min = 1, .max = 32767,
+        .min = 1, .max = 32767, .has_working_current = 1U, .working_current = 800U,
     },
     {
         .plugin_id = 7U, .cap_id = 8U, .alias = "sample.ms", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_CONTROL, .has_kind = 1U,
         .has_min = 1U, .has_max = 1U, .unit = "ms", .desc = "采样周期（毫秒）",
-        .min = 0, .max = 1000,
+        .min = 0, .max = 1000, .has_working_current = 1U, .working_current = 20U,
     },
 };
 
@@ -168,7 +168,7 @@ static const axk_ddcp_plugin_cap_t s_meta_mix_caps[] = {
     {
         .plugin_id = 5U, .cap_id = 2U, .alias = "meta.part", .exec = cap_inc,
         .kind = AXK_DDCP_TOOL_KIND_SENSOR, .has_kind = 1U, .has_min = 1U,
-        .unit = "", .desc = "混合", .min = -1,
+        .unit = "", .desc = "混合", .min = -1, .has_working_current = 1U, .working_current = 0U,
     },
     {
         .plugin_id = 5U, .cap_id = 3U, .alias = "meta.old", .exec = cap_inc,
@@ -560,6 +560,8 @@ int main(void)
             check((got[i].has_min == 1U) && (got[i].min == c->min), "min 应一致");
             check((got[i].has_max == 1U) && (got[i].max == c->max), "max 应一致");
             check((got[i].has_desc == 1U) && (strcmp(got[i].desc, c->desc) == 0), "desc 应一致（含转义还原）");
+            check((got[i].has_working_current == 1U) && (got[i].working_current == c->working_current),
+                  "working_current 应一致（mA，0/65535 边界都保留）");
         }
     }
 
@@ -668,25 +670,26 @@ int main(void)
                   "mix 四条均合法：非法元数据在插件侧已省略，不产生坏字段");
             check((tools[0].has_kind == 0U) && (tools[0].kind == AXK_DDCP_TOOL_KIND_UNKNOWN) &&
                   (tools[0].has_unit == 0U) && (tools[0].has_min == 0U) && (tools[0].has_max == 0U) &&
-                  (tools[0].has_desc == 0U),
+                  (tools[0].has_desc == 0U) && (tools[0].has_working_current == 0U),
                   "5.1 非法元数据（kind=99/超长 unit/超长 desc/min>max）全部省略为未知");
             check((tools[1].has_kind == 1U) && (tools[1].kind == AXK_DDCP_TOOL_KIND_SENSOR) &&
                   (tools[1].has_unit == 1U) && (tools[1].unit[0] == '\0') &&
                   (tools[1].has_min == 1U) && (tools[1].min == -1) && (tools[1].has_max == 0U) &&
-                  (tools[1].has_desc == 1U) && (strcmp(tools[1].desc, "混合") == 0),
-                  "5.2 部分字段：kind/空 unit/min/desc 已知，max 未知");
+                  (tools[1].has_desc == 1U) && (strcmp(tools[1].desc, "混合") == 0) &&
+                  (tools[1].has_working_current == 1U) && (tools[1].working_current == 0U),
+                  "5.2 部分字段：kind/空 unit/min/desc/working_current=0 已知，max 未知");
             check((tools[2].has_kind == 0U) && (tools[2].has_unit == 0U) && (tools[2].has_min == 0U) &&
-                  (tools[2].has_max == 0U) && (tools[2].has_desc == 0U) &&
+                  (tools[2].has_max == 0U) && (tools[2].has_desc == 0U) && (tools[2].has_working_current == 0U) &&
                   (tools[2].kind == AXK_DDCP_TOOL_KIND_UNKNOWN),
                   "5.3 零初始化的老式能力：元数据全未知（不得误报 sensor）");
             check((tools[3].has_unit == 0U) && (tools[3].has_desc == 0U) && (tools[3].has_kind == 0U) &&
-                  (tools[3].has_min == 0U) && (tools[3].has_max == 0U),
+                  (tools[3].has_min == 0U) && (tools[3].has_max == 0U) && (tools[3].has_working_current == 0U),
                   "5.4 含控制字符的 unit/desc 在插件侧应省略为未知（不丢工具）");
         }
     }
 
     if (s_fail == 0) {
-        (void)printf("[PASS] plugin: 全部用例通过（与设备侧解析器回环；含 v1.6 元数据/分页）\n");
+        (void)printf("[PASS] plugin: 全部用例通过（与设备侧解析器回环；含 v1.6/v1.7 元数据/分页）\n");
         return 0;
     }
     (void)printf("[FAIL] plugin: %d 处断言失败\n", s_fail);

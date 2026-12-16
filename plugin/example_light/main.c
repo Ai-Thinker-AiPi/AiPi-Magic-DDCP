@@ -39,6 +39,8 @@ static const axk_ddcp_plugin_cap_t s_caps[] = {
         .has_max = 1U,
         .unit = "%",
         .desc = "灯亮度：0=关，100=最亮",
+        .has_working_current = 1U,
+        .working_current = 20U,
         .min = 0,
         .max = 100,
     },

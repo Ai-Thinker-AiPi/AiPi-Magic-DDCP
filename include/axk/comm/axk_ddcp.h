@@ -86,6 +86,9 @@
 /** @brief 工具元数据 `desc` 最大字节数（UTF-8 解码后，不含结尾零） */
 #define AXK_DDCP_DESC_MAX       48U
 
+/** @brief 工具元数据 `working_current` 上限（mA；0..65535） */
+#define AXK_DDCP_WORKING_CURRENT_MAX 65535U
+
 /** @brief serverInfo.name / serverInfo.version 各自最大字节数（UTF-8 解码后，不含结尾零） */
 #define AXK_DDCP_SERVER_INFO_MAX 24U
 
@@ -366,6 +369,8 @@ typedef struct axk_ddcp_tool {
     int16_t max;                        /**< 量程上界（has_max=1 时有效） */
     char    unit[AXK_DDCP_UNIT_MAX + 1U]; /**< 单位文本（has_unit=1 时有效，NUL 结尾） */
     char    desc[AXK_DDCP_DESC_MAX + 1U]; /**< 具体说明（has_desc=1 时有效，NUL 结尾） */
+    uint16_t working_current;           /**< 正常工作电流，单位 mA（0..65535；has_working_current=1 时有效） */
+    uint8_t has_working_current;        /**< 1 表示 working_current 给出且合法；0 = 未知 */
 } axk_ddcp_tool_t;
 
 /**
@@ -570,7 +575,7 @@ int32_t axk_ddcp_build_tools(char *out, uint32_t cap, uint16_t id, const axk_ddc
  * @param[in]  next_cursor 下一页游标；NULL/空串 = 最后一页（不带 nextCursor）
  * @param[out] out_len     输出长度，不可为空
  * @return     int32_t     AXK_OK；AXK_ERROR 参数非法、游标非法或缓冲不足
- * @note 每条工具字段顺序：name, description[, kind][, unit][, min][, max][, desc]；
+ * @note 每条工具字段顺序：name, description[, kind][, unit][, min][, max][, working_current][, desc]；
  *       result 的 keys 顺序为 tools[, nextCursor]。`has_*` 为 0 的字段不输出；
  *       非法的元数据值（不认识的 kind、超长字符串、含控制字符、min>max）在该条输出中被省略（视为未知）。
  *       **最终行必须 ≤AXK_DDCP_LINE_MAX（512 B）**：即使 cap 给得更大，超过也返回 AXK_ERROR

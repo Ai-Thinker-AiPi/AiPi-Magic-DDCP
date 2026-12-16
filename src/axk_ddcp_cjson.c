@@ -414,6 +414,9 @@ int32_t axk_ddcp_cjson_tools_page(char *out, uint32_t cap, const cJSON *req, con
         if ((range_bad == 0U) && (tools[i].has_max != 0U)) {
             (void)cJSON_AddNumberToObject(item, "max", (double)tools[i].max);
         }
+        if (tools[i].has_working_current != 0U) {
+            (void)cJSON_AddNumberToObject(item, "working_current", (double)tools[i].working_current);
+        }
         if (tools[i].has_desc != 0U) {
             slen = axk_ddcp_cjson_bounded_len(tools[i].desc, (uint32_t)sizeof(tools[i].desc));
             if ((slen <= (uint32_t)AXK_DDCP_DESC_MAX) && (axk_ddcp_cjson_text_ok(tools[i].desc, slen) != 0)) {

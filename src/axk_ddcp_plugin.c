@@ -258,6 +258,10 @@ static void axk_ddcp_plugin_tool_from_cap(const axk_ddcp_plugin_cap_t *cap, axk_
         tool->min = 0;
         tool->max = 0;
     }
+    if (cap->has_working_current != 0U) {
+        tool->working_current = cap->working_current;
+        tool->has_working_current = 1U;
+    }
 }
 
 /**

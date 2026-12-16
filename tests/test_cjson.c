@@ -121,6 +121,8 @@ int main(void)
         mt[0].min = -32768;
         mt[0].has_max = 1U;
         mt[0].max = 32767;
+        mt[0].has_working_current = 1U;
+        mt[0].working_current = 65535U;
         mt[0].has_desc = 1U;
         (void)strncpy(mt[0].desc, "灯\"亮度\\x", sizeof(mt[0].desc) - 1U);
         mt[1].plugin_id = 3U;
@@ -134,6 +136,8 @@ int main(void)
         mt[1].min = 5;
         mt[1].has_max = 1U;
         mt[1].max = 5;
+        mt[1].has_working_current = 1U;
+        mt[1].working_current = 0U;
 
         check(axk_ddcp_cjson_tools_page(a, (uint32_t)sizeof(a), req, mt, 2U, "a\"b\\c", &la) == AXK_OK,
               "cJSON 组装带元数据/nextCursor 的 tools 失败");
@@ -141,6 +145,7 @@ int main(void)
               "默认后端组装带元数据/nextCursor 的 tools 失败");
         check((la == lb) && (memcmp(a, b, la) == 0), "v1.6 tools/list 页两个后端应逐字节一致");
         check((strstr(a, "\"kind\":\"actuator\"") != NULL) && (strstr(a, "\"nextCursor\":") != NULL) &&
+              (strstr(a, "\"working_current\":65535") != NULL) && (strstr(a, "\"working_current\":0") != NULL) &&
               (strstr(a, "\\\"") != NULL) && (strstr(a, "\\\\") != NULL),
               "cJSON 输出应包含 kind/nextCursor 与一致的引号/反斜杠转义");
     }
@@ -214,6 +219,8 @@ int main(void)
         wt[0].min = -32768;
         wt[0].has_max = 1U;
         wt[0].max = -32768;
+        wt[0].has_working_current = 1U;
+        wt[0].working_current = 65535U;
         wt[0].has_desc = 1U;
         (void)memcpy(wt[0].desc, q48, 49U);
         wt[1] = wt[0];
@@ -338,7 +345,7 @@ int main(void)
     cJSON_Delete(req);
 
     if (s_fail == 0) {
-        (void)printf("[PASS] cjson: 全部一致性用例通过（与零分配后端逐字节相同；含 v1.6）\n");
+        (void)printf("[PASS] cjson: 全部一致性用例通过（与零分配后端逐字节相同；含 v1.6/v1.7）\n");
         return 0;
     }
     (void)printf("[FAIL] cjson: %d 处断言失败\n", s_fail);
