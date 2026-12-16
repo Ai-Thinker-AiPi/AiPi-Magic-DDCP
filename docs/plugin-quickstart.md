@@ -104,7 +104,7 @@ static const axk_ddcp_plugin_cap_t g_caps[] = {
 | `cap_id` | 0..255，插件内唯一 |
 | `alias` | 非空、≤23 字节、**可打印**（控制字符会被 `init` 拒绝） |
 | `exec` | 可为空（空表示原样回显，便于通路自测） |
-| 元数据（可选） | `kind`（`sensor`/`actuator`/`interaction`/`control`/`compute` 对应 `AXK_DDCP_TOOL_KIND_*`，需 `has_kind=1`）、`unit`（≤8 B，`NULL`=未知，`""`=已知无量纲）、`has_min`/`min`、`has_max`/`max`（int16；0 是合法值，必须用 `has_*` 表示给没给）、`has_working_current`/`working_current`（正常工作的标称电流 mA，0..65535，uint16；`has=0` 才是未知）、`desc`（≤48 B，`NULL`=未知）。`unit`/`desc` 为 UTF-8 可打印文本，禁止控制字符 |
+| 元数据（可选） | `kind`（`sensor`/`actuator`/`interaction`/`control`/`compute` 对应 `AXK_DDCP_TOOL_KIND_*`，需 `has_kind=1`）、`unit`（≤8 B，`NULL`=未知，`""`=已知无量纲）、`has_min`/`min`、`has_max`/`max`（int16；0 是合法值，必须用 `has_*` 表示给没给）、`has_working_current`/`working_current_nc`/`working_current`（正常工作的标称电流 mA，0..65535；或 `working_current_nc=1` = `"NC"` 不检测状态；`has=0` 才是未知）、`desc`（≤48 B，`NULL`=未知）。`unit`/`desc` 为 UTF-8 可打印文本，禁止控制字符 |
 
 > v1.6.x 起 `axk_ddcp_plugin_cap_t` 多了上面的可选字段。**请用指定初始化器**（或写全旧式位置初始化的末尾零）；老的 `{ 1U, 1U, "light.on", fn }` 在 `-Wmissing-field-initializers` 下会告警。结构的零初始化就是“元数据全未知”，不会误报成 `actuator`/量程 0。
 
@@ -178,7 +178,7 @@ printf '%s\n' \
 
 - [ ] `tools/list` 返回你和设备约定的工具名，条数对
 - [ ] v1.6：带元数据的工具在设备端显示 `kind/unit/min/max/desc` 与声明一致；没声明的显示“未知”（不是默认值）；多页时按 `nextCursor` 取完 8 条以内
-- [ ] v1.6.1：带 `working_current` 的工具在设备端显示正常工作电流（mA，含 0 合法值）；没声明的显示“未知”，不得当成 0
+- [ ] v1.6.1/v1.6.2：带 `working_current` 的工具在设备端显示正常工作电流（mA，含 0 合法值）；`"NC"` 显示为“不检测状态”；没声明的显示“未知”，不得当成 0
 - [ ] `tools/call` **缺 `arguments.value`** → 回 `-32602`，且**不执行**动作
 - [ ] `value` 越界（如 40000、-40000）→ 回 `-32602`
 - [ ] 显式 `value: 0` → 正常执行（关断语义）

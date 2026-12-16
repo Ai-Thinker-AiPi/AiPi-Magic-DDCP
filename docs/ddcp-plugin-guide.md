@@ -2,7 +2,7 @@
 
 > 想先跑通再读细节：先看 [plugin-quickstart.md](plugin-quickstart.md)（15 分钟），本文是**参考手册**。
 
-> 版本：v1.6.1 ｜ 2026-12-16 ｜ 适用对象：插件（从机）固件与应用开发者
+> 版本：v1.6.2 ｜ 2026-12-16 ｜ 适用对象：插件（从机）固件与应用开发者
 > 设备端：AiPi-OS（MCP client） ｜ 插件端：MCP server（实现方）
 > 本文为独立实现契约，不含设备内部实现细节。
 
@@ -135,7 +135,7 @@ v1.6.x 带全部元数据的工具项示例：
 | `tools[].kind`（可选） | 精确枚举：`sensor`(0) / `actuator`(1) / `interaction`(2) / `control`(3) / `compute`(4)；缺省/不认识 → 未知，**不得**当成 actuator |
 | `tools[].unit`（可选） | 单位文本，UTF-8 **≤8 字节**；`""` 是合法值（已知无量纲）。禁止控制字符（0x00–0x1F、0x7F）；只按字节限制，不额外校验 UTF-8 良构性 |
 | `tools[].min` / `max`（可选） | 纯整数 −32768..32767；只给一个则另一个未知；两个都给且 `min>max` → 两个都按未知 |
-| `tools[].working_current`（可选） | **正常工作电流**标称/典型值，单位固定 **mA**；纯整数 `0..65535`。与能力自身数值的 `unit/min/max` 独立；缺省/非法 → 未知（`has_working_current=0`；0 是合法值） |
+| `tools[].working_current`（可选） | **正常工作电流**标称/典型值，单位固定 **mA**；整数 `0..65535`，或精确字符串 **`"NC"`** = **不检测状态**（v1.6.2；`working_current_nc=1`）。与能力自身数值的 `unit/min/max` 独立；缺省/非法 → 未知（`has_working_current=0`；0 是合法数值） |
 | `tools[].desc`（可选） | 具体说明，UTF-8 **≤48 字节**（不是 48 个字符）；禁止控制字符；引号 `"`、反斜杠 `\` 必须按 JSON 规则转义（`\"`、`\\`） |
 | `result.nextCursor`（可选） | 还有下一页时给出：1..8 字节可见 ASCII（0x21..0x7E）；最后一页**省略该键** |
 
@@ -146,10 +146,10 @@ v1.6.x 带全部元数据的工具项示例：
 - 参考插件只枚举 `min(cap_cnt, AXK_DDCP_TOOLS_MAX=8)` 条（与 v1.5 一致）。总页数上限 `AXK_DDCP_TOOLS_PAGES_MAX`=8；`nextCursor` 与当前 cursor 相同或超页数上限，客户端必须按协议错误停止。
 - `params.cursor` 非法（非字符串/空串/超 8 B/非可见 ASCII → 解析层 `-32602`；参考插件对非规范十进制/越界也回 `-32602` `invalid cursor`）不得当成首页重试。
 - `tools/list` 幂等：超时重发必须**同 id、同参数（同 cursor）**；参考插件不保存分页会话状态。最后一页无 nextCursor。
-- 元数据全部可选：缺字段/非法（未知 kind、超长 unit/desc、含控制字符、类型错、越界、min>max、working_current 非整数/负数/>65535）→ **该字段未知，不丢工具、不失败整次枚举**。设备收到线上非法字段时计 `meta_invalid`；参考插件构造端遇到自己声明里的非法元数据只是省略为未知（线上不会曝光，不计该值）。`name`/`description` 不合规仍按条丢弃并计 `bad_items`。
+- 元数据全部可选：缺字段/非法（未知 kind、超长 unit/desc、含控制字符、类型错、越界、min>max、working_current 负数/>65535 或非 `"NC"` 的字符串）→ **该字段未知，不丢工具、不失败整次枚举**。设备收到线上非法字段时计 `meta_invalid`；参考插件构造端遇到自己声明里的非法元数据只是省略为未知（线上不会曝光，不计该值）。`name`/`description` 不合规仍按条丢弃并计 `bad_items`。
 - `AXK_DDCP_TOOLS_MAX`=8、`description`≤23 B、坏条目逐条丢弃等旧口径不变。老插件不带 nextCursor 照旧一页全量；老客户端遇到分页的新插件只看到第一页（拿全需升级客户端）。
-- 插件参考实现 `axk_ddcp_plugin_cap_t` 的可选元数据字段：`kind`/`has_kind`、`unit`（NULL=未知，`""`=已知空串）、`has_min`/`min`、`has_max`/`max`、`has_working_current`/`working_current`（mA，uint16，0 合法）、`desc`（NULL=未知）。**零初始化 = 未知**（`has_kind=0` 时不看 `kind`；`kind=0` 是合法 sensor；`has_working_current=0` 才是未知）；建议用指定初始化器（见 `plugin/example_light/main.c` 的 `light.on`）。非法元数据由参考实现按未知省略，不拒绝能力。
-- `working_current` 只表示插件声明的期望工作电流（mA），**不测量电流、不定义判定阈值**；主控可结合自己的实测电流来判断是否正常。
+- 插件参考实现 `axk_ddcp_plugin_cap_t` 的可选元数据字段：`kind`/`has_kind`、`unit`（NULL=未知，`""`=已知空串）、`has_min`/`min`、`has_max`/`max`、`has_working_current`/`working_current_nc`/`working_current`（mA，uint16，0 合法；NC 用 `has=1,nc=1`）、`desc`（NULL=未知）。**零初始化 = 未知**（`has_kind=0` 时不看 `kind`；`kind=0` 是合法 sensor；`has_working_current=0` 才是未知；只设 `working_current_nc=1` 而 has=0 仍是未知）；建议用指定初始化器（见 `plugin/example_light/main.c` 的 `light.on`）。非法元数据由参考实现按未知省略，不拒绝能力。
+- `working_current` 只表示插件声明的期望工作电流（mA），**不测量电流、不定义判定阈值**；主控可结合自己的实测电流来判断是否正常。**`"NC"` = 不检测状态**（`has_working_current=1, working_current_nc=1, working_current=0`）：主控应跳过基于电流的正常性判断；不是未知，也不能当 0 mA。NC 必须精确大写；其他字符串按非法元数据置未知并计数。
 
 ### 4.4 `tools/call`（能力调用）
 
@@ -296,7 +296,7 @@ printf '%s\n' '<请求>' | ./plugin_skeleton
 | T12 | v1.6：老格式（仅 name+description）或部分元数据 | 老格式仍合法；缺的字段为“未知”（`has_*=0`），不被填默认值 |
 | T13 | v1.6：未知 kind、超长/含控制字符的 unit/desc、min>max、非法 cursor | 非法字段置未知且不丢工具（设备计 `meta_invalid`）；非法 cursor 回 `-32602`；不崩溃、不死循环 |
 | T14 | v1.6：`initialize` 的 serverInfo 中英文/引号转义/缺失/超 24 B | 设备解析出 name/version（或标志=未知）；握手不因缺 serverInfo 失败 |
-| T15 | v1.6.1：工具带 `working_current`（含 0、65535、缺省、负数/越界/非整数） | 合法值还原，缺省/非法为未知且不丢工具；与能力自身的 unit/min/max 独立 |
+| T15 | v1.6.1/v1.6.2：工具带 `working_current`（含 0、65535、`"NC"`、缺省、负数/越界/非整数/其他字符串） | 合法值还原（NC=不检测，与未知/0mA 区分）；缺省/非法为未知且不丢工具；与能力自身的 unit/min/max 独立 |
 
 ### 7.4 报文字节基线
 
@@ -336,7 +336,7 @@ printf '%s\n' '<请求>' | ./plugin_skeleton
 角色   设备 = client，插件 = server
 方法   initialize / notifications/initialized / tools/list / tools/call / ping
 工具   name = "<plugin_id>.<cap_id>"，description 不超过 23 字节，禁 inputSchema
-元数据 kind=sensor/actuator/interaction/control/compute；unit≤8 B、desc≤48 B（UTF-8 可打印、禁控制字符）、min/max int16、working_current 0..65535 mA 可选且带 presence（缺省=未知）
+元数据 kind=sensor/actuator/interaction/control/compute；unit≤8 B、desc≤48 B（UTF-8 可打印、禁控制字符）、min/max int16、working_current 0..65535 mA 或 "NC"(不检测) 可选且带 presence（缺省=未知）
 分页   tools/list params.cursor（1..8 B 可见 ASCII 不透明）→ result.nextCursor；最后一页省略；每页 ≤8 条、单行 ≤512 B、最多 8 页；重试同 id 同 cursor
 参数   arguments.value，int16
 结果   result.value（推荐）或 result.structuredContent.value；result.value 优先

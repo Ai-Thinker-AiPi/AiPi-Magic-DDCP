@@ -104,7 +104,7 @@ cmake -S . -B build && cmake --build build -j && ctest --test-dir build         
 | 7 | 错误码是否只在约定的区间（标准 5 个 + `-32001..-32005`）？ |
 | 8 | 两个后端都跑过、且等价用例全绿？ |
 | 9 | `docs/ddcp-mcp.md` 与 `docs/ddcp-plugin-guide.md` 是否同步更新？ |
-| 10 | v1.6.x 元数据：可选字段缺省=`未知`（`has_*` 标志，不猜默认值）；非法字段置未知并计 `meta_invalid`、不丢工具？`unit`≤8 B、`desc`≤48 B、禁控制字符？`working_current` 为 uint16 mA（0..65535，0 合法、需 `has_working_current`）且与能力自身 `unit/min/max` 独立？ |
+| 10 | v1.6.x 元数据：可选字段缺省=`未知`（`has_*` 标志，不猜默认值）；非法字段置未知并计 `meta_invalid`、不丢工具？`unit`≤8 B、`desc`≤48 B、禁控制字符？`working_current` 为 uint16 mA（0..65535，0 合法、需 `has_working_current`）或 `"NC"` 不检测状态（`has=1,working_current_nc=1`；与未知/0mA 区分）且与能力自身 `unit/min/max` 独立？ |
 | 11 | v1.6.x 分页：单行仍 ≤512 B（不抬 `AXK_DDCP_LINE_MAX`）、每页 ≤8 条、`nextCursor` 省略或 1..8 B 可见 ASCII？老格式/老 `parse_tools*()` 仍通过？非法游标回 `-32602`？ |
 
 ---

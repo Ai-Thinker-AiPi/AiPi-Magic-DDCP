@@ -1,5 +1,16 @@
 # 变更记录
 
+## v1.6.2 — 2026-12-16
+
+`working_current` 新增字符串取值 **`"NC"` = 不检测状态**（供主控识别该能力不参与电流检测/电流正常性判断）。
+
+- **wire 值**：`working_current` 可为整数 `0..65535`（mA），或精确字符串 `"NC"`（大写、区分大小写）。`"NC"` → `has_working_current=1`、`working_current_nc=1`、`working_current=0`；其他字符串（如小写 `"nc"`、带空格 `"NC "`、`"20"`）或类型错仍是非法元数据 → 该字段未知并计 `meta_invalid`，不丢工具。缺省 = 未知，与 NC 明确区分；NC 不是 0 mA。
+- **API**：`axk_ddcp_tool_t` 追加 `uint8_t working_current_nc`；`axk_ddcp_plugin_cap_t` 追加 `uint8_t working_current_nc`（需 `has_working_current=1`；数值被忽略，只设 nc 而 has=0 仍是未知）。`axk_ddcp_parse_tools*()` 签名不变；零分配 / cJSON tools builder 同步：nc=1 输出 `"working_current":"NC"`，否则输出整数，两后端逐字节一致。
+- **语义**：主控识别到 `working_current_nc=1`（或 wire `"NC"`）应**跳过基于电流的正常性判断**；DDCP 仍只透传声明值，不测量、不设阈值。`0` 数值仍是合法 mA 值（`has=1,nc=0`），三个状态互不混淆。
+- **内存/行宽**：RV32 `sizeof` 实测 `axk_ddcp_tool_t` 仍 98 B、`axk_ddcp_plugin_cap_t` 仍 32 B（新 u8 落在尾部对齐内）；`msg` 164 B、`framer` 524 B、行上限 512 B 均不变；最坏行宽仍 366 B（`"NC"` 比 `65535` 更短）。
+- **文档/版本**：`docs/ddcp-mcp.md` §4.4.1 字段表与 API、插件指南、quickstart、contributing 清单同步 NC 口径；`VERSION` = 1.6.2（按小版本末位 +1）。
+- **测试**：新增 NC 解析/状态位、非法字符串（`"nc"`/`"NC "`/`"20"`）计数、builder `"working_current":"NC"` 往返、8 条全字段分页中含 NC、cJSON 等价；默认后端 2/2、cJSON 后端 3/3 通过。
+
 ## v1.6.1 — 2026-12-16
 
 > 编号更正：本版本最初误按 v1.7.0 口径推送；按负责人「小版本只动后面的数字」口径更正为 **v1.6.1**（内容相同，仅版本号/文档编号更正；原 v1.7.0 tag 已撤回）。

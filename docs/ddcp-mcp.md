@@ -1,8 +1,9 @@
 # DDCP 报文规范（沿用 MCP）
 
-> 状态：**v1.6.1（2026-12-16）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
+> 状态：**v1.6.2（2026-12-16）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
 > v1.6 新增：`tools/list` 工具项可选元数据（§4.4）、`serverInfo.name/version` 解析（§4.5）、`tools/list` 的 `cursor`/`nextCursor` 分页（§4.4.3）。**行上限仍是 512 B，未改。**
 > v1.6.1 新增：工具项可选 `working_current`（正常工作电流，mA，0..65535；§4.4.1）。行上限仍 512 B。
+> v1.6.2 新增：`working_current` 值 `"NC"` = 不检测状态（与未知/0 mA 区分；§4.4.1）。行上限仍 512 B。
 > 实现：`include/axk/comm/axk_ddcp.h` · `src/axk_ddcp.c` · 用例 `tests/test_ddcp.c`
 > **插件端实现规范**：[ddcp-plugin-guide.md](ddcp-plugin-guide.md)（独立可读，不含设备内部细节，含参考实现与自测清单）
 
@@ -168,7 +169,7 @@ v1.6.x 起每个工具项可带可选元数据（`kind`/`unit`/`min`/`max`/`work
 | `name` | 必须能解析成 `"p.c"`（0..255 的 plugin_id/cap_id） |
 | `description` | 能力别名（≤23 字节，可打印）；进设备能力注册表。超长/名称非法的条目整条丢弃并计 `bad_items` |
 
-v1.6.x 新增 6 个**可选**字段（v1.6.1 加 `working_current`）：
+v1.6.x 新增 6 个**可选**字段（v1.6.1 加 `working_current`；v1.6.2 起还接受字符串 `"NC"` = 不检测状态）：
 
 | 字段 | JSON 类型 | 取值 / 约束（解码后的值） | 缺省 / 非法时 |
 |---|---|---|---|
@@ -176,7 +177,7 @@ v1.6.x 新增 6 个**可选**字段（v1.6.1 加 `working_current`）：
 | `unit` | string | UTF-8 可打印文本，**≤8 字节**（`AXK_DDCP_UNIT_MAX`）；空串是合法值（已知无量纲） | 未知：`has_unit=0` |
 | `min` | int | 纯整数（无小数/指数），−32768..32767 | 未知：`has_min=0` |
 | `max` | int | 纯整数，−32768..32767 | 未知：`has_max=0` |
-| `working_current` | int | 正常工作电流（标称/典型值），单位固定 **mA**；纯整数 **0..65535**（`AXK_DDCP_WORKING_CURRENT_MAX`） | 未知：`has_working_current=0`；0 是合法值（has=1） |
+| `working_current` | int 或 string | 正常工作电流（标称/典型值）：纯整数 **0..65535**（`AXK_DDCP_WORKING_CURRENT_MAX`），单位固定 **mA**；或精确字符串 **`"NC"`** = 明确的「不检测状态」（`working_current_nc=1`） | 未知：`has_working_current=0`；0 是合法数值（has=1,nc=0）；其他字符串（如小写 `"nc"`、带空格）/类型错均按非法元数据 |
 | `desc` | string | UTF-8 可打印文本，**≤48 字节**（`AXK_DDCP_DESC_MAX`）；空串合法 | 未知：`has_desc=0` |
 
 - 上限按 **JSON 解码后的值**的字节数算（不是线上转义后的长度）。`unit`/`desc` 的“可打印文本”= **禁止裸控制字符 `0x00..0x1F` 与 `0x7F`**；中文/任意 UTF-8 多字节、`"`、`\` 都允许。编码按 UTF-8 传输；解析只按字节长度限制并禁止上述控制字节，**不额外校验 UTF-8 良构性**（与既有字符串字段的字节直通口径一致）。
@@ -185,7 +186,8 @@ v1.6.x 新增 6 个**可选**字段（v1.6.1 加 `working_current`）：
 - `kind` 精确匹配、区分大小写；不认识的字符串 → 该字段未知。**不会**因为 kind 不认识而丢工具。
 - `min`/`max` 各有独立的 presence 标志：只给一个 → 给的那个已知、另一个未知；两个都给且 `min > max` → **两个都未知**（值清零，不拒工具、不丢工具）；`min == max` 合法。
 - `working_current` 是该能力在**正常工作状态下的电流标称/典型值**（mA），**独立于能力自身数值的 `unit/min/max`**（例如一个 `unit="%"` 的亮度能力也可以声明 `working_current=120`）。DDCP 只透传该声明值：**不测量电流、不定义容差/阈值、不据此判故障**；主控可结合自身实测电流与容差自行判断“是否正常”。
-- 任何非法元数据（类型不对、未知 kind、超长、含禁止字符、非整数/越界 min/max、min>max、working_current 非整数/负数/>65535）→ 只把**该字段**置未知，工具保留。每出现一个被忽略的非法字段记一次 `meta_invalid`（`min>max` 这一对记 1 次）。`meta_invalid` 只统计**线上解析**阶段被忽略的字段；插件构造端自己声明里的非法元数据会被省略为未知（不会出现在线上，也不计入它）。`name`/`description` 不合规则仍按旧规则整条丢弃并计 `bad_items`。
+- **`"NC"` 语义（v1.6.2）**：三个状态必须分清——① 字段缺失 = 未知（`has_working_current=0`）；② 数值 `0..65535` = 已声明的 mA 值（`has=1, working_current_nc=0`）；③ 字符串 `"NC"` = **不检测状态**（`has=1, working_current_nc=1, working_current=0`，数值无意义）。`"NC"` 精确大写、区分大小写；主控识别到 NC 应**跳过基于电流的正常性判断**，不能当作 0 mA、也不能当作“未知”。DDCP 本身仍不测量/不判定。
+- 任何非法元数据（类型不对、未知 kind、超长、含禁止字符、非整数/越界 min/max、min>max、working_current 为负数/>65535 或非 `"NC"` 的字符串）→ 只把**该字段**置未知，工具保留。每出现一个被忽略的非法字段记一次 `meta_invalid`（`min>max` 这一对记 1 次）。`meta_invalid` 只统计**线上解析**阶段被忽略的字段；插件构造端自己声明里的非法元数据会被省略为未知（不会出现在线上，也不计入它）。`name`/`description` 不合规则仍按旧规则整条丢弃并计 `bad_items`。
 - 未知键仍然跳过（MCP 未来加字段不 fail-closed）。
 
 解析结果 `axk_ddcp_tool_t`（`include/axk/comm/axk_ddcp.h`）新增：
@@ -193,9 +195,10 @@ v1.6.x 新增 6 个**可选**字段（v1.6.1 加 `working_current`）：
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `kind` | `uint8_t` | 0..4 = `AXK_DDCP_TOOL_KIND_*`；未知为 `AXK_DDCP_TOOL_KIND_UNKNOWN`（0xFF） |
-| `has_kind` / `has_unit` / `has_min` / `has_max` / `has_desc` / `has_working_current` | `uint8_t` | 1 = 该字段给出且合法；**权威 presence**（0 = 未知） |
+| `has_kind` / `has_unit` / `has_min` / `has_max` / `has_desc` / `has_working_current` | `uint8_t` | 1 = 该字段给出且合法（对 working_current 包括数值或 NC）；**权威 presence**（0 = 未知） |
 | `min` / `max` | `int16_t` | 量程（各自仅在 has_* =1 时有效） |
-| `working_current` | `uint16_t` | 工作电流（mA，0..65535；has_working_current=1 时有效） |
+| `working_current` | `uint16_t` | 工作电流（mA，0..65535；has_working_current=1 且 working_current_nc=0 时有效） |
+| `working_current_nc` | `uint8_t` | 1 = 明确声明为不检测状态（wire 值 `"NC"`）；需 has_working_current=1，此时 working_current=0 |
 | `unit[AXK_DDCP_UNIT_MAX+1]` | char | 单位文本，NUL 结尾（has_unit=1 时有效） |
 | `desc[AXK_DDCP_DESC_MAX+1]` | char | 具体说明，NUL 结尾（has_desc=1 时有效） |
 
@@ -204,9 +207,10 @@ v1.6.x 新增 6 个**可选**字段（v1.6.1 加 `working_current`）：
 旧 `axk_ddcp_parse_tools()` / `axk_ddcp_parse_tools_ex()` **签名不变**、也把元数据填进 `axk_ddcp_tool_t`；
 它们保持 v1.5.x 行为：忽略 `nextCursor`（不因它畸形而失败），`dropped` 仍只合并坏条目+溢出。
 
-构造侧（插件参考实现 `axk_ddcp_plugin_cap_t`）新增 `kind`、`has_kind`、`has_min`、`has_max`、`unit`、`desc`、`min`、`max`、`has_working_current`、`working_current`：
+构造侧（插件参考实现 `axk_ddcp_plugin_cap_t`）新增 `kind`、`has_kind`、`has_min`、`has_max`、`unit`、`desc`、`min`、`max`、`has_working_current`、`working_current_nc`、`working_current`：
 
 - **零初始化 = 未知**：`has_kind=0`、`has_min=0`、`has_max=0` 才表示没声明（`kind=0` 是合法的 `sensor`，不能拿 0 当未知）；老的指定初始化/位置初始化语义不受影响。建议用 C99 指定初始化器（位置初始化在新字段处会被 `-Wmissing-field-initializers` 告警）。
+- `working_current_nc`：声明 NC 时设 `has_working_current=1` 且 `working_current_nc=1`（`working_current` 数值被忽略）；只设 `working_current_nc=1` 而不设 `has_working_current` 仍是未知（不输出）。
 - `unit`/`desc` 为 `NULL` = 未知；`unit=""` = 已知空串。长度上限见上表；超过、含控制字符时该字段按未知省略（不拒绝能力）。
 - `axk_ddcp_build_tools_page()` 组装一页（可选 `nextCursor`）；`axk_ddcp_build_tools()` 保持旧签名 = 不带 nextCursor 的单页。
   `axk_ddcp_cjson_tools_page()` 与零分配后端的输出**逐字节一致**（`tests/test_cjson.c` 守护）。
