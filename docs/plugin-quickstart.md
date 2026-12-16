@@ -86,9 +86,10 @@ static int32_t cap_light_on(int16_t in, int16_t *out)
 static const axk_ddcp_plugin_cap_t g_caps[] = {
     {
         .plugin_id = 1U, .cap_id = 1U, .alias = "light.on", .exec = cap_light_on,  /* 工具名 = "1.1" */
-        /* v1.6 可选元数据：都能省略；不知道就省略（设备显示未知） */
+/* v1.6/v1.7 可选元数据：都能省略；不知道就省略（设备显示未知） */
         .kind = AXK_DDCP_TOOL_KIND_ACTUATOR, .has_kind = 1U,
         .unit = "%", .has_min = 1U, .min = 0, .has_max = 1U, .max = 100,
+        .has_working_current = 1U, .working_current = 20,
         .desc = "灯亮度：0=关，100=最亮",
     },
     { .plugin_id = 1U, .cap_id = 2U, .alias = "light.off", .exec = cap_light_on },  /* 工具名 = "1.2" */
@@ -103,9 +104,9 @@ static const axk_ddcp_plugin_cap_t g_caps[] = {
 | `cap_id` | 0..255，插件内唯一 |
 | `alias` | 非空、≤23 字节、**可打印**（控制字符会被 `init` 拒绝） |
 | `exec` | 可为空（空表示原样回显，便于通路自测） |
-| 元数据（可选） | `kind`（`sensor`/`actuator`/`interaction`/`control`/`compute` 对应 `AXK_DDCP_TOOL_KIND_*`，需 `has_kind=1`）、`unit`（≤8 B，`NULL`=未知，`""`=已知无量纲）、`has_min`/`min`、`has_max`/`max`（int16；0 是合法值，必须用 `has_*` 表示给没给）、`desc`（≤48 B，`NULL`=未知）。`unit`/`desc` 为 UTF-8 可打印文本，禁止控制字符 |
+| 元数据（可选） | `kind`（`sensor`/`actuator`/`interaction`/`control`/`compute` 对应 `AXK_DDCP_TOOL_KIND_*`，需 `has_kind=1`）、`unit`（≤8 B，`NULL`=未知，`""`=已知无量纲）、`has_min`/`min`、`has_max`/`max`（int16；0 是合法值，必须用 `has_*` 表示给没给）、`has_working_current`/`working_current`（正常工作的标称电流 mA，0..65535，uint16；`has=0` 才是未知）、`desc`（≤48 B，`NULL`=未知）。`unit`/`desc` 为 UTF-8 可打印文本，禁止控制字符 |
 
-> v1.6 起 `axk_ddcp_plugin_cap_t` 多了上面的可选字段。**请用指定初始化器**（或写全旧式位置初始化的末尾零）；老的 `{ 1U, 1U, "light.on", fn }` 在 `-Wmissing-field-initializers` 下会告警。结构的零初始化就是“元数据全未知”，不会误报成 `actuator`/量程 0。
+> v1.6/v1.7 起 `axk_ddcp_plugin_cap_t` 多了上面的可选字段。**请用指定初始化器**（或写全旧式位置初始化的末尾零）；老的 `{ 1U, 1U, "light.on", fn }` 在 `-Wmissing-field-initializers` 下会告警。结构的零初始化就是“元数据全未知”，不会误报成 `actuator`/量程 0。
 
 ---
 
@@ -153,12 +154,12 @@ printf '%s\n' \
 期望输出（顺序一致）：
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"1.1","description":"light.on","kind":"actuator","unit":"%","min":0,"max":100,"desc":"灯亮度：0=关，100=最亮"},{"name":"1.2","description":"light.off"}]}}
+{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"1.1","description":"light.on","kind":"actuator","unit":"%","min":0,"max":100,"working_current":20,"desc":"灯亮度：0=关，100=最亮"},{"name":"1.2","description":"light.off"}]}}
 {"jsonrpc":"2.0","id":2,"result":{"value":60}}
 ```
 
 **看到这两行就说明链路协议通了**，剩下的都是 UART 硬件问题。
-（注：上面是 v1.6 示例能力表；如果 `tools/list` 一页装不下，插件会自动返回 `nextCursor`，客户端需按 [`ddcp-mcp.md`](ddcp-mcp.md) §4.4.3 循环取完。若你仍用旧四字段能力表，应答就是不带元数据的老格式。）
+（注：上面是 v1.7 示例能力表；如果 `tools/list` 一页装不下，插件会自动返回 `nextCursor`，客户端需按 [`ddcp-mcp.md`](ddcp-mcp.md) §4.4.3 循环取完。若你仍用旧四字段能力表，应答就是不带元数据的老格式。）
 
 ---
 
@@ -177,6 +178,7 @@ printf '%s\n' \
 
 - [ ] `tools/list` 返回你和设备约定的工具名，条数对
 - [ ] v1.6：带元数据的工具在设备端显示 `kind/unit/min/max/desc` 与声明一致；没声明的显示“未知”（不是默认值）；多页时按 `nextCursor` 取完 8 条以内
+- [ ] v1.7：带 `working_current` 的工具在设备端显示正常工作电流（mA，含 0 合法值）；没声明的显示“未知”，不得当成 0
 - [ ] `tools/call` **缺 `arguments.value`** → 回 `-32602`，且**不执行**动作
 - [ ] `value` 越界（如 40000、-40000）→ 回 `-32602`
 - [ ] 显式 `value: 0` → 正常执行（关断语义）

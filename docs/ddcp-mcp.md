@@ -1,7 +1,8 @@
 # DDCP 报文规范（沿用 MCP）
 
-> 状态：**v1.6（2026-12-16）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
+> 状态：**v1.7（2026-12-16）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
 > v1.6 新增：`tools/list` 工具项可选元数据（§4.4）、`serverInfo.name/version` 解析（§4.5）、`tools/list` 的 `cursor`/`nextCursor` 分页（§4.4.3）。**行上限仍是 512 B，未改。**
+> v1.7 新增：工具项可选 `working_current`（正常工作电流，mA，0..65535；§4.4.1）。行上限仍 512 B。
 > 实现：`include/axk/comm/axk_ddcp.h` · `src/axk_ddcp.c` · 用例 `tests/test_ddcp.c`
 > **插件端实现规范**：[ddcp-plugin-guide.md](ddcp-plugin-guide.md)（独立可读，不含设备内部细节，含参考实现与自测清单）
 
@@ -127,7 +128,7 @@ VM 能力调用 → 能力层查表 (plugin_id, cap_id)
 - `result.isError = true` 表示**工具执行失败**（业务失败），与 JSON-RPC 的 `error`（协议失败）区分。
 - `tools/list` 的响应（**紧凑档，仍禁止 `inputSchema`**）：
   `{"result":{"tools":[{"name":"3.2","description":"light.on"}]}}` 是 v1.0 老格式，仍合法。
-  v1.6 起每个工具项可带可选元数据（`kind`/`unit`/`min`/`max`/`desc`），一页装不下时用 `nextCursor` 分页；
+v1.6/v1.7 起每个工具项可带可选元数据（`kind`/`unit`/`min`/`max`/`working_current`/`desc`），一页装不下时用 `nextCursor` 分页；
   字段表、约束、容错、向后兼容见 **§4.4**。`description` 作为能力别名进注册表（≤23 字节）；`name` 必须能解析成主键。
   **坏条目逐条丢弃并计数，不毁掉整次枚举**——由新入口 `axk_ddcp_parse_tools_page()`（或旧 `axk_ddcp_parse_tools*()`）完成。
 - `initialize` 的 `result.serverInfo.name/version` 由解析层给出，见 §4.5。
@@ -167,7 +168,7 @@ VM 能力调用 → 能力层查表 (plugin_id, cap_id)
 | `name` | 必须能解析成 `"p.c"`（0..255 的 plugin_id/cap_id） |
 | `description` | 能力别名（≤23 字节，可打印）；进设备能力注册表。超长/名称非法的条目整条丢弃并计 `bad_items` |
 
-v1.6 新增 5 个**可选**字段：
+v1.6/v1.7 新增 6 个**可选**字段（v1.7 加 `working_current`）：
 
 | 字段 | JSON 类型 | 取值 / 约束（解码后的值） | 缺省 / 非法时 |
 |---|---|---|---|
@@ -175,14 +176,16 @@ v1.6 新增 5 个**可选**字段：
 | `unit` | string | UTF-8 可打印文本，**≤8 字节**（`AXK_DDCP_UNIT_MAX`）；空串是合法值（已知无量纲） | 未知：`has_unit=0` |
 | `min` | int | 纯整数（无小数/指数），−32768..32767 | 未知：`has_min=0` |
 | `max` | int | 纯整数，−32768..32767 | 未知：`has_max=0` |
+| `working_current` | int | 正常工作电流（标称/典型值），单位固定 **mA**；纯整数 **0..65535**（`AXK_DDCP_WORKING_CURRENT_MAX`） | 未知：`has_working_current=0`；0 是合法值（has=1） |
 | `desc` | string | UTF-8 可打印文本，**≤48 字节**（`AXK_DDCP_DESC_MAX`）；空串合法 | 未知：`has_desc=0` |
 
 - 上限按 **JSON 解码后的值**的字节数算（不是线上转义后的长度）。`unit`/`desc` 的“可打印文本”= **禁止裸控制字符 `0x00..0x1F` 与 `0x7F`**；中文/任意 UTF-8 多字节、`"`、`\` 都允许。编码按 UTF-8 传输；解析只按字节长度限制并禁止上述控制字节，**不额外校验 UTF-8 良构性**（与既有字符串字段的字节直通口径一致）。
 - 引号/反斜杠按 JSON 规则转义（`\"`、`\\`），解析端还原；裸控制字符本身就不是合法 JSON。
-- **为什么禁止元数据里的控制字符**：控制字符在 JSON 里要写成 `\u00xx`（6 字节）。若放行，`desc` 满 48 个控制字符 + 其他字段全满 + `nextCursor` 时，单条工具会把一行撑到 526 B，超过 512 B 行限。禁止后最坏合法工具（全字段 + 别名 23 个引号 + unit 8 个引号 + desc 48 个引号 + `kind=interaction` + int16 极值 + 8 字节全引号游标）实测 **342 B < 512 B**，保证“一条完整元数据的工具 + 游标”必能装进一页。引号/反斜杠仍按 JSON 规则转义，必须能还原（见 `tests/test_ddcp.c` 的转义用例与 `tests/test_plugin.c` 的 8 条全字段用例）。
+- **为什么禁止元数据里的控制字符**：控制字符在 JSON 里要写成 `\u00xx`（6 字节）。若放行，`desc` 满 48 个控制字符 + 其他字段全满 + `working_current=65535` + `nextCursor` 时，单条工具会把一行撑到约 550 B，超过 512 B 行限。禁止后最坏合法工具（全字段 + 别名 23 个引号 + unit 8 个引号 + desc 48 个引号 + `kind=interaction` + int16 极值 + `working_current=65535` + 8 字节全引号游标）实测 **366 B < 512 B**，保证“一条完整元数据的工具 + 游标”必能装进一页。引号/反斜杠仍按 JSON 规则转义，必须能还原（见 `tests/test_ddcp.c` 的转义用例与 `tests/test_plugin.c` 的 8 条全字段用例）。
 - `kind` 精确匹配、区分大小写；不认识的字符串 → 该字段未知。**不会**因为 kind 不认识而丢工具。
 - `min`/`max` 各有独立的 presence 标志：只给一个 → 给的那个已知、另一个未知；两个都给且 `min > max` → **两个都未知**（值清零，不拒工具、不丢工具）；`min == max` 合法。
-- 任何非法元数据（类型不对、未知 kind、超长、含禁止字符、非整数/越界 min/max、min>max）→ 只把**该字段**置未知，工具保留。每出现一个被忽略的非法字段记一次 `meta_invalid`（`min>max` 这一对记 1 次）。`meta_invalid` 只统计**线上解析**阶段被忽略的字段；插件构造端自己声明里的非法元数据会被省略为未知（不会出现在线上，也不计入它）。`name`/`description` 不合规则仍按旧规则整条丢弃并计 `bad_items`。
+- `working_current` 是该能力在**正常工作状态下的电流标称/典型值**（mA），**独立于能力自身数值的 `unit/min/max`**（例如一个 `unit="%"` 的亮度能力也可以声明 `working_current=120`）。DDCP 只透传该声明值：**不测量电流、不定义容差/阈值、不据此判故障**；主控可结合自身实测电流与容差自行判断“是否正常”。
+- 任何非法元数据（类型不对、未知 kind、超长、含禁止字符、非整数/越界 min/max、min>max、working_current 非整数/负数/>65535）→ 只把**该字段**置未知，工具保留。每出现一个被忽略的非法字段记一次 `meta_invalid`（`min>max` 这一对记 1 次）。`meta_invalid` 只统计**线上解析**阶段被忽略的字段；插件构造端自己声明里的非法元数据会被省略为未知（不会出现在线上，也不计入它）。`name`/`description` 不合规则仍按旧规则整条丢弃并计 `bad_items`。
 - 未知键仍然跳过（MCP 未来加字段不 fail-closed）。
 
 解析结果 `axk_ddcp_tool_t`（`include/axk/comm/axk_ddcp.h`）新增：
@@ -190,8 +193,9 @@ v1.6 新增 5 个**可选**字段：
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `kind` | `uint8_t` | 0..4 = `AXK_DDCP_TOOL_KIND_*`；未知为 `AXK_DDCP_TOOL_KIND_UNKNOWN`（0xFF） |
-| `has_kind` / `has_unit` / `has_min` / `has_max` / `has_desc` | `uint8_t` | 1 = 该字段给出且合法；**权威 presence**（0 = 未知） |
+| `has_kind` / `has_unit` / `has_min` / `has_max` / `has_desc` / `has_working_current` | `uint8_t` | 1 = 该字段给出且合法；**权威 presence**（0 = 未知） |
 | `min` / `max` | `int16_t` | 量程（各自仅在 has_* =1 时有效） |
+| `working_current` | `uint16_t` | 工作电流（mA，0..65535；has_working_current=1 时有效） |
 | `unit[AXK_DDCP_UNIT_MAX+1]` | char | 单位文本，NUL 结尾（has_unit=1 时有效） |
 | `desc[AXK_DDCP_DESC_MAX+1]` | char | 具体说明，NUL 结尾（has_desc=1 时有效） |
 
@@ -200,22 +204,22 @@ v1.6 新增 5 个**可选**字段：
 旧 `axk_ddcp_parse_tools()` / `axk_ddcp_parse_tools_ex()` **签名不变**、也把元数据填进 `axk_ddcp_tool_t`；
 它们保持 v1.5.x 行为：忽略 `nextCursor`（不因它畸形而失败），`dropped` 仍只合并坏条目+溢出。
 
-构造侧（插件参考实现 `axk_ddcp_plugin_cap_t`）新增 `kind`、`has_kind`、`has_min`、`has_max`、`unit`、`desc`、`min`、`max`：
+构造侧（插件参考实现 `axk_ddcp_plugin_cap_t`）新增 `kind`、`has_kind`、`has_min`、`has_max`、`unit`、`desc`、`min`、`max`、`has_working_current`、`working_current`：
 
 - **零初始化 = 未知**：`has_kind=0`、`has_min=0`、`has_max=0` 才表示没声明（`kind=0` 是合法的 `sensor`，不能拿 0 当未知）；老的指定初始化/位置初始化语义不受影响。建议用 C99 指定初始化器（位置初始化在新字段处会被 `-Wmissing-field-initializers` 告警）。
 - `unit`/`desc` 为 `NULL` = 未知；`unit=""` = 已知空串。长度上限见上表；超过、含控制字符时该字段按未知省略（不拒绝能力）。
 - `axk_ddcp_build_tools_page()` 组装一页（可选 `nextCursor`）；`axk_ddcp_build_tools()` 保持旧签名 = 不带 nextCursor 的单页。
   `axk_ddcp_cjson_tools_page()` 与零分配后端的输出**逐字节一致**（`tests/test_cjson.c` 守护）。
 - 两个 tools builder 自身也强制**最终行 ≤512 B**：即使调用方给了更大的 `cap`，组装结果超限就返回 `AXK_ERROR`。
-- 字段输出顺序固定：`name`, `description`[, `kind`][, `unit`][, `min`][, `max`][, `desc`]。
+- 字段输出顺序固定：`name`, `description`[, `kind`][, `unit`][, `min`][, `max`][, `working_current`][, `desc`]。
 
 带全部元数据的示例（wire）：
 
 ```json
-{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"3.2","description":"light.on","kind":"actuator","unit":"%","min":0,"max":100,"desc":"灯亮度：0=关，100=最亮"}]}}
+{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"3.2","description":"light.on","kind":"actuator","unit":"%","min":0,"max":100,"working_current":20,"desc":"灯亮度：0=关，100=最亮"}]}}
 ```
 
-C 侧完整声明见 `plugin/example_light/main.c` 的 `light.on`：`kind=AXK_DDCP_TOOL_KIND_ACTUATOR`、`has_kind=1`、`unit="%"`、`has_min=1,min=0`、`has_max=1,max=100`、`desc="灯亮度：0=关，100=最亮"`（其余字段零初始化即未知）。
+C 侧完整声明见 `plugin/example_light/main.c` 的 `light.on`：`kind=AXK_DDCP_TOOL_KIND_ACTUATOR`、`has_kind=1`、`unit="%"`、`has_min=1,min=0`、`has_max=1,max=100`、`has_working_current=1,working_current=20`、`desc="灯亮度：0=关，100=最亮"`（其余字段零初始化即未知）。
 
 #### 4.4.2 kind 枚举与内核映射
 
@@ -383,13 +387,13 @@ for (;;) {
 |---|---|
 | 分帧缓冲 `axk_ddcp_framer_t` | **524 B** 静态（行缓冲 513 + 计数器，含对齐） |
 | 解析结果 `axk_ddcp_msg_t` | **164 B**（v1.5: 100 B；新增两个 25 B 的 serverInfo 缓冲 + 9 B cursor 缓冲 + 3 个标志，含对齐共 +64 B） |
-| 工具项 `axk_ddcp_tool_t` | **94 B**（v1.5: 26 B：新增 kind/标志/min-max/unit[9]/desc[49]） |
+| 工具项 `axk_ddcp_tool_t` | **98 B**（v1.6: 94 B，v1.5: 26 B；v1.7 再加 working_current u16 + has 标志） |
 | 分页摘要 `axk_ddcp_tools_page_t` | 28 B（4×u32 计数 + has_next + next_cursor[9]） |
 | 翻页状态 `axk_ddcp_tools_iter_t` | 12 B（cursor[9] + 3 个 u8） |
 | 堆分配 | **0** |
 | 栈占用（RV32 `-Os`，`-fstack-usage` 单帧） | v1.6 **未重测最坏总栈**：`parse_tools_common` 336 B、`parse_object` 160 B、`parse_impl` 128 B、`parse_tools_page`/`build_tools_page` 各 96 B、`put_str` 80 B（v1.5 的 672 B 基线不能直接沿用；上板前请按实际调用链复测） |
 
-> v1.6 的固定内存代价（RV32 / ILP32，`sizeof` 实测）：`axk_ddcp_tool_t` 26 → **94 B**，`axk_ddcp_msg_t` 100 → **164 B**，`framer` 仍 **524 B**（**行上限仍 512 B，未抬高**），零堆分配。设备侧常见 `axk_ddcp_tool_t tools[8]` 从 208 B → **752 B（+544 B）**；AiPi-OS transport 结构体里正是这个数组（另加它自己要记的 page 计数/游标），消费方需要按固定上界重算 `sizeof(axk_ddcp_transport_t)`。插件参考实现只在应答栈上放 `tools[8]`（RV32 约 752 B）；若栈紧可自行按已知 `cap_cnt` 缩小或改为静态缓存（参考实现未做并发保护）。
+> v1.6/v1.7 的固定内存代价（RV32 / ILP32，`sizeof` 实测）：`axk_ddcp_tool_t` 26 → **98 B**（v1.6 为 94 B），`axk_ddcp_msg_t` 100 → **164 B**，`framer` 仍 **524 B**（**行上限仍 512 B，未抬高**），零堆分配。设备侧常见 `axk_ddcp_tool_t tools[8]` 从 208 B → **784 B（v1.6 为 752 B；+32 B）**；AiPi-OS transport 结构体里正是这个数组（另加它自己要记的 page 计数/游标），消费方需要按固定上界重算 `sizeof(axk_ddcp_transport_t)`。插件参考实现只在应答栈上放 `tools[8]`（RV32 约 784 B）；插件侧 `axk_ddcp_plugin_cap_t` 28 → **32 B**。若栈紧可自行按已知 `cap_cnt` 缩小或改为静态缓存（参考实现未做并发保护）。
 
 ### 8.2 紧凑档（MCU 侧必须遵守）
 
@@ -400,7 +404,7 @@ for (;;) {
 | C3 | `tools/list` 每页 ≤ 8 个工具，按 512 B 行限动态分页并用 `nextCursor`（§4.4.3）；`inputSchema` 仍禁 | 行长守住 512 B |
 | C4 | 错误消息 ≤ 40 字节，`code` 用标准码 | error 报文控制在 100 B 内 |
 | C5 | 工具名固定 `"p.c"`（≤7 字节），`description` ≤ 23 字节 | 与注册表字段同长 |
-| C6 | 工具项元数据可选且**固定上限**：`unit` ≤8 B、`desc` ≤48 B、`kind` 枚举、`min/max` int16；`unit/desc` 禁止控制字符（§4.4.1） | 元数据只为 8 条工具保留固定缓冲；最坏合法单条 + 游标 342 B，必能装进一页 |
+| C6 | 工具项元数据可选且**固定上限**：`unit` ≤8 B、`desc` ≤48 B、`kind` 枚举、`min/max` int16、`working_current` uint16 mA；`unit/desc` 禁止控制字符（§4.4.1） | 元数据只为 8 条工具保留固定缓冲；最坏合法单条 + 游标 366 B，必能装进一页 |
 
 > 紧凑档**不改变 MCP 结构**：字段名、方法名、`id` 语义都不变，只是不发送设备用不到的可选字段。
 > 完整 MCP 档仍然必须能解析（插件用现成 SDK 时就是它），只是更费内存。

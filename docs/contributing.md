@@ -35,7 +35,7 @@ git tag -a v1.5.1 -m "..." && git push origin v1.5.1
 
 因为两端共用一份实现，**MINOR/PATCH 不需要插件方改代码**；MAJOR 必须同时升级设备侧子模块指针。
 
-> **v1.6.0 例外（按需求约定仍以 v1.6 发布）**：公共结构体 `axk_ddcp_msg_t`、`axk_ddcp_tool_t`、
+> **v1.6.0/v1.7.0 例外（按需求约定仍以 MINOR 发布）**：公共结构体 `axk_ddcp_msg_t`、`axk_ddcp_tool_t`、
 > `axk_ddcp_plugin_cap_t` 扩大了，属于**必须用新头文件重新编译**的 ABI/源码兼容变化：旧二进制/旧
 > `sizeof` 不能与新库混用；插件的位置初始化器要改指定初始化器或补零，否则在
 > `-Wmissing-field-initializers -Werror` 下会编译失败。升级时插件与设备侧必须同时指向同一版本。
@@ -48,12 +48,12 @@ git tag -a v1.5.1 -m "..." && git push origin v1.5.1
 
 | 后端 | 开关 | 特性 |
 |---|---|---|
-| 零分配（默认） | `DDCP_USE_CJSON 0` | 不依赖堆（v1.6 的结构体预算与栈单帧见 `docs/ddcp-mcp.md` §8.1；最坏总栈需按实际调用链复测） |
+| 零分配（默认） | `DDCP_USE_CJSON 0` | 不依赖堆（v1.6/v1.7 的结构体预算与栈单帧见 `docs/ddcp-mcp.md` §8.1；最坏总栈需按实际调用链复测） |
 | cJSON | `DDCP_USE_CJSON 1` + `DDCP_CJSON_DIR` | 复用工程里已有的 cJSON 组装应答；请求解析/校验仍走同一零分配解析器 |
 
 **硬规则：改任一端都必须让两端行为一致。** 由 `tests/test_cjson.c` 守护：
 
-- 应答（result/error/pong/tools/initialize）两后端**逐字节相同**；v1.6 起含带可选元数据 + `nextCursor` 的 tools 页（`axk_ddcp_cjson_tools_page()` / `axk_ddcp_build_tools_page()`）与 24 B UTF-8 截断的 serverInfo；
+- 应答（result/error/pong/tools/initialize）两后端**逐字节相同**；v1.6/v1.7 起含带可选元数据（到 `working_current`）+ `nextCursor` 的 tools 页（`axk_ddcp_cjson_tools_page()` / `axk_ddcp_build_tools_page()`）与 24 B UTF-8 截断的 serverInfo；
 - 五类畸形报文（值越界、id 越界、版本错、result+error 并存、参数越界）两后端**都必须拒绝**。
 - 插件参考实现（`axk_ddcp_plugin.c`）两种配置下**请求字段与非法判定统一由 `axk_ddcp_parse_diag()` 给出**；cJSON DOM 的 `valuestring` 没有解码长度（内嵌 `\u0000`、代理对转义有歧义），所以 `axk_ddcp_cjson_to_msg()` 仅作为已有 cJSON 树的辅助转换保留，不作协议一致性基准。
 
@@ -103,8 +103,8 @@ cmake -S . -B build && cmake --build build -j && ctest --test-dir build         
 | 7 | 错误码是否只在约定的区间（标准 5 个 + `-32001..-32005`）？ |
 | 8 | 两个后端都跑过、且等价用例全绿？ |
 | 9 | `docs/ddcp-mcp.md` 与 `docs/ddcp-plugin-guide.md` 是否同步更新？ |
-| 10 | v1.6 元数据：可选字段缺省=`未知`（`has_*` 标志，不猜默认值）；非法字段置未知并计 `meta_invalid`、不丢工具？`unit`≤8 B、`desc`≤48 B、禁控制字符？ |
-| 11 | v1.6 分页：单行仍 ≤512 B（不抬 `AXK_DDCP_LINE_MAX`）、每页 ≤8 条、`nextCursor` 省略或 1..8 B 可见 ASCII？老格式/老 `parse_tools*()` 仍通过？非法游标回 `-32602`？ |
+| 10 | v1.6/v1.7 元数据：可选字段缺省=`未知`（`has_*` 标志，不猜默认值）；非法字段置未知并计 `meta_invalid`、不丢工具？`unit`≤8 B、`desc`≤48 B、禁控制字符？`working_current` 为 uint16 mA（0..65535，0 合法、需 `has_working_current`）且与能力自身 `unit/min/max` 独立？ |
+| 11 | v1.6/v1.7 分页：单行仍 ≤512 B（不抬 `AXK_DDCP_LINE_MAX`）、每页 ≤8 条、`nextCursor` 省略或 1..8 B 可见 ASCII？老格式/老 `parse_tools*()` 仍通过？非法游标回 `-32602`？ |
 
 ---
 
@@ -118,7 +118,7 @@ ctest --test-dir build --output-on-failure
 
 | 用例 | 覆盖 |
 |---|---|
-| `ddcp_core` | 分帧、解析、组装、转义、超长行；v1.6 工具元数据/边界/容错、分页解析与翻页保护、serverInfo |
+| `ddcp_core` | 分帧、解析、组装、转义、超长行；v1.6/v1.7 工具元数据（含 working_current）/边界/容错、分页解析与翻页保护、serverInfo |
 | `ddcp_plugin` | 设备解析器 ↔ 插件实现回环（含 8 条全字段自动分页、非法 cursor、插件侧元数据容错） |
 | `ddcp_cjson` | 两后端逐字节等价 + 畸形报文一致拒绝（含带元数据/nextCursor 的 tools 页与 serverInfo 截断/转义） |
 

@@ -1,5 +1,17 @@
 # 变更记录
 
+## v1.7.0 — 2026-12-16
+
+新增 `tools/list` 工具项可选元数据 **`working_current`（工作电流，mA）**，供主控结合自身实测电流判断插件/能力是否正常工作。
+
+- **字段**：JSON 整数，纯整数 **0..65535**（`AXK_DDCP_WORKING_CURRENT_MAX`），单位固定 **mA**。语义：该能力正常工作时的标称/典型电流，**独立于能力自身数值的 `unit/min/max`**。缺省/非法（非整数、负数、>65535、错类型）→ 未知（`has_working_current=0`）；**0 是合法值**（has=1）。DDCP 只透传声明值：不测量电流、不定义容差/阈值、不据此判故障。
+- **解析/构建 API**：`axk_ddcp_tool_t` 追加 `uint16_t working_current`、`uint8_t has_working_current`；`axk_ddcp_plugin_cap_t` 追加 `uint8_t has_working_current`、`uint16_t working_current`（零初始化=未知；`has_working_current=0` 时不看数值；建议指定初始化器）。`axk_ddcp_parse_tools()` / `_ex()` 签名不变，同样填新字段；旧元数据/旧插件不受影响。
+- `axk_ddcp_plugin.c` 的 tools 构建自动带出该字段（`has=1` 时输出，含 0）；`axk_ddcp_build_tools_page()` 与 `axk_ddcp_cjson_tools_page()` 同步，字段顺序 `..., max, working_current, desc`，两后端逐字节一致。`plugin/example_light/main.c` 的 `light.on` 示例加 `working_current=20`。
+- 非法 `working_current` 只把该字段置未知并计入 `meta_invalid`（每字段一次），不丢工具、不让整页失败；v1.6 `unit/desc` 等语义不变。行限仍 **512 B** 未改；v1.7 最坏合法工具（含 `working_current=65535`）+ 8 B 全引号游标实测 **366 B**（v1.6 为 342 B）。
+- **内存（RV32 / ILP32，sizeof 实测）**：`axk_ddcp_tool_t` 94 → **98 B**；设备侧 `tools[8]` 752 → **784 B**（+32 B；vs v1.5 +576 B）；`axk_ddcp_plugin_cap_t` 28 → **32 B**；`axk_ddcp_msg_t` 164 B、`framer` 524 B 不变。**结构体再次扩大**：必须用新头文件重新编译（延续 v1.6 约定：版本按需求仍走 MINOR，但 ABI 与旧库不兼容；插件/设备侧同指向 v1.7.0）。
+- **文档**：`docs/ddcp-mcp.md` §4.4.1/§8.1/§8.2 增补字段语义、上限、presence、输出顺序、最坏行宽与结构体大小；插件指南/quickstart/contributing 同步；`VERSION` = 1.7.0。
+- **测试**：新增 working_current 合法值（0/20/65535）、缺省未知、非法类型/负数/越界逐字段计数、与 `unit/min/max` 独立并存、builder/parse 往返与字段顺序、cJSON 等价、8 条全字段分页回归；默认后端 2/2、cJSON 后端 3/3 通过。
+
 ## v1.6.0 — 2026-12-16
 
 按 AiPi-OS `docs/ddcp-metadata-change-requirement.md` 的**方案 B** 定稿并实现：

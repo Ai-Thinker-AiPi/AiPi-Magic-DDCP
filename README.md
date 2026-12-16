@@ -95,7 +95,7 @@ Sources and CMake both read it, so there is no way for the build and the code to
 
 | Value | Behaviour |
 |---|---|
-| `DDCP_USE_CJSON 0` (default) | zero-allocation backend: no heap (see `docs/ddcp-mcp.md` §8 for the fixed struct/stack budget; v1.6 enlarges the parse structs, so re-measure worst-case stack for your call path) |
+| `DDCP_USE_CJSON 0` (default) | zero-allocation backend: no heap (see `docs/ddcp-mcp.md` §8 for the fixed struct/stack budget; v1.6/v1.7 enlarge the parse structs, so re-measure worst-case stack for your call path) |
 | `DDCP_USE_CJSON 1` | the plugin reference builds responses with the cJSON you already ship; request validation/field extraction still uses the shared zero-allocation `axk_ddcp_parse_diag` (so both configurations parse identically) |
 
 Point `DDCP_CJSON_DIR` at the copy you already have (relative to `config/` or absolute) — **do not copy cJSON
