@@ -108,6 +108,13 @@ static const axk_ddcp_plugin_cap_t g_caps[] = {
 
 > v1.6.x 起 `axk_ddcp_plugin_cap_t` 多了上面的可选字段。**请用指定初始化器**（或写全旧式位置初始化的末尾零）；老的 `{ 1U, 1U, "light.on", fn }` 在 `-Wmissing-field-initializers` 下会告警。结构的零初始化就是“元数据全未知”，不会误报成 `actuator`/量程 0。
 
+> **可选：插件级展示 manifest（v1.6.3）** — 在 `axk_ddcp_plugin_init(...)` 之后调用
+> `axk_ddcp_plugin_set_manifest(&g_plugin, &s_manifest)`，声明 `card`/`title`/`fields[]`（最多 8 个字段；
+> 每个字段 `key` 必填 + `cap`/`arg` 绑定 + 可选的 HA 词汇 `platform`/`device_class`/`unit_of_measurement`/
+> `state_class`/`suggested_display_precision`/`options`/`summary` 等）。不提供或旧插件对 `manifest/get`
+> 回 `-32601`，主机走 `generic`，不影响原有方法。完整字段表见 [ddcp-mcp.md](ddcp-mcp.md) §4.6，
+> AHT20/Power 示例与 C 声明见 [manifest-examples.md](manifest-examples.md)。
+
 ---
 
 ## 4. 主循环
@@ -179,6 +186,7 @@ printf '%s\n' \
 - [ ] `tools/list` 返回你和设备约定的工具名，条数对
 - [ ] v1.6：带元数据的工具在设备端显示 `kind/unit/min/max/desc` 与声明一致；没声明的显示“未知”（不是默认值）；多页时按 `nextCursor` 取完 8 条以内
 - [ ] v1.6.1/v1.6.2：带 `working_current` 的工具在设备端显示正常工作电流（mA，含 0 合法值）；`"NC"` 显示为“不检测状态”；没声明的显示“未知”，不得当成 0
+- [ ] v1.6.3：配置 manifest 后，主机先发 `manifest/get` 拿到 header，再按 `nextCursor` 取完 fields；card/title/字段与声明一致、每页 ≤512 B；去掉 manifest 后主机显示 generic 且 `tools/call` 不受影响
 - [ ] `tools/call` **缺 `arguments.value`** → 回 `-32602`，且**不执行**动作
 - [ ] `value` 越界（如 40000、-40000）→ 回 `-32602`
 - [ ] 显式 `value: 0` → 正常执行（关断语义）

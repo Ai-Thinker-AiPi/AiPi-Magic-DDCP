@@ -106,6 +106,7 @@ cmake -S . -B build && cmake --build build -j && ctest --test-dir build         
 | 9 | `docs/ddcp-mcp.md` 与 `docs/ddcp-plugin-guide.md` 是否同步更新？ |
 | 10 | v1.6.x 元数据：可选字段缺省=`未知`（`has_*` 标志，不猜默认值）；非法字段置未知并计 `meta_invalid`、不丢工具？`unit`≤8 B、`desc`≤48 B、禁控制字符？`working_current` 为 uint16 mA（0..65535，0 合法、需 `has_working_current`）或 `"NC"` 不检测状态（`has=1,working_current_nc=1`；与未知/0mA 区分）且与能力自身 `unit/min/max` 独立？ |
 | 11 | v1.6.x 分页：单行仍 ≤512 B（不抬 `AXK_DDCP_LINE_MAX`）、每页 ≤8 条、`nextCursor` 省略或 1..8 B 可见 ASCII？老格式/老 `parse_tools*()` 仍通过？非法游标回 `-32602`？ |
+| 12 | v1.6.3 manifest/get：旧插件`-32601`/无 manifest 时主机 generic，不影响强制方法？header 页（card/title/nextCursor）与 fields 页（fields/nextCursor）两阶段、每页 ≤512 B（最坏 header 156 B / field 485 B）？`key`/`cap` 必填，坏字段 `bad_fields`、坏可选属性 `meta_invalid` 不失败整页？重复/非法游标拒绝（最多 9 页）？两个 builder 逐字节一致？ |
 
 ---
 

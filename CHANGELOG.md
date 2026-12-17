@@ -1,5 +1,18 @@
 # 变更记录
 
+## v1.6.3 — 2026-12-17
+
+按 GitHub issue #3 新增**插件级展示元数据 manifest**（独立方法 `manifest/get`，对齐 Home Assistant MQTT 词汇），让主控按实际插入的插件渲染通用卡片/详情页，不再解析人读 `desc`。
+
+- **载体**：新增可选方法 `manifest/get`，不改 `tools/list` 工具项/分页，不改 `tools/call` 语义。首次请求无 `params.cursor` → **header 页**（`card`/`title`/`nextCursor`）；带 cursor → **fields 页**（`fields`/`nextCursor`）。参考实现 header 页 `nextCursor:"0"`，fields 页游标为字段下标、每页按 512 B 自动缩页，最后省略 nextCursor。
+- **字段**：`fields[]` 每项 `key`（必填，ASCII 标识符≤8 B）+ `cap`（必填，0..255）+ 可选 `name`≤24、`platform`≤16、`device_class`≤24、`unit_of_measurement`≤8、`state_class`(measurement/total/total_increasing)、`suggested_display_precision` 0..9、`summary`(默认 true)、`arg`(int16 默认 0)、`scale`(JSON number token≤12，C API 存原样字符串)、`options`(≤4×8 B)。`card`/`title` 在 header 页（≤16/≤24）。
+- **兼容/容错**：旧插件不认识 `manifest/get` → `-32601`；新插件未配置也回 `-32601`；声明非法回 `-32603`。主机把任何错误/超时/解析失败都当“无 manifest”走 `generic`，不影响握手与原有调用。缺/非法 `key`/`cap` 的 field 丢弃（`bad_fields`）；非法可选属性置未知/默认（`meta_invalid`）但保留字段；`nextCursor` 非法/`fields` 非数组 → 整页解析失败。
+- **API**：`axk_ddcp_manifest_field_t` / `axk_ddcp_manifest_t` / `axk_ddcp_manifest_page_t` / `axk_ddcp_manifest_iter_t`；`axk_ddcp_parse_manifest_page()`、`axk_ddcp_build_manifest_request/header/fields()`、cJSON `axk_ddcp_cjson_manifest_header/fields()`（两后端逐字节一致）；`axk_ddcp_manifest_field_valid/header_valid/state_class_name()`；插件参考实现 `axk_ddcp_plugin_set_manifest()` + `reply_manifest()`（`axk_ddcp_plugin_t` 追加 `manifest` 指针）。
+- **行宽/内存（实测）**：行限仍 512 B；最坏 header 页 **156 B**，最坏 fields 页（所有字符串上限+全引号+4×8 options+scale 12 位+8 引号游标）**485 B**。RV32/Host `sizeof`：field **144 B**、manifest **1200 B**、page **72 B**、iter **12 B**；`axk_ddcp_plugin_t` 新增指针 → RV32 **568 B**（host 600 B），需重编插件/主控；`axk_ddcp_tool_t` 98 B、`axk_ddcp_msg_t` 164 B、framer 524 B 不变。
+- **文档/示例**：`docs/ddcp-mcp.md` 新增 §4.6；`docs/ddcp-plugin-guide.md` 新增 §4.7/T16；quickstart/contributing 清单更新；新增 `docs/manifest-examples.md`（AHT20 3 字段 + Power 板 6 路电流/电压/位图 8 字段）。
+- **测试**：默认后端 2/2、cJSON 后端 3/3 通过；新增 header/fields 两阶段、AHT20/8 字段跨页回环（`manifest_iter`）、坏字段/坏可选属性计数、`nextCursor` 非法、最坏合法字段页 ≤512、cJSON 逐字节等价、无 manifest `-32601`/清空后行为。
+- 版本按小版本口径末位 +1：`v1.6.2 → v1.6.3`。
+
 ## v1.6.2 — 2026-12-16
 
 `working_current` 新增字符串取值 **`"NC"` = 不检测状态**（供主控识别该能力不参与电流检测/电流正常性判断）。

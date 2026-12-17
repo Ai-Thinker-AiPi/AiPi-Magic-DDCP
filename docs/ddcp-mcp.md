@@ -1,9 +1,10 @@
 # DDCP 报文规范（沿用 MCP）
 
-> 状态：**v1.6.2（2026-12-16）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
+> 状态：**v1.6.3（2026-12-17）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
 > v1.6 新增：`tools/list` 工具项可选元数据（§4.4）、`serverInfo.name/version` 解析（§4.5）、`tools/list` 的 `cursor`/`nextCursor` 分页（§4.4.3）。**行上限仍是 512 B，未改。**
 > v1.6.1 新增：工具项可选 `working_current`（正常工作电流，mA，0..65535；§4.4.1）。行上限仍 512 B。
 > v1.6.2 新增：`working_current` 值 `"NC"` = 不检测状态（与未知/0 mA 区分；§4.4.1）。行上限仍 512 B。
+> v1.6.3 新增：插件级展示元数据 `manifest/get`（card/title/fields 声明，header + fields 分页；§4.6）。行上限仍 512 B，旧插件无需改动。
 > 实现：`include/axk/comm/axk_ddcp.h` · `src/axk_ddcp.c` · 用例 `tests/test_ddcp.c`
 > **插件端实现规范**：[ddcp-plugin-guide.md](ddcp-plugin-guide.md)（独立可读，不含设备内部细节，含参考实现与自测清单）
 
@@ -107,6 +108,7 @@ VM 能力调用 → 能力层查表 (plugin_id, cap_id)
 | `initialize` | `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"aipi-os","version":"0.1.0"}}}`（`axk_ddcp_build_initialize()`） | 握手（每次上电/插件插入）。**不能用空 params**：真 MCP server 缺 `protocolVersion` 会回 -32602 |
 | `notifications/initialized` | 同上去掉 `id` | 握手完成 |
 | `tools/list` | `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`；后续页 `params":{"cursor":"<token>"}`（§4.4.3） | 取能力清单（取代 DISCOVER/DESCRIBE） |
+| `manifest/get` | `{"jsonrpc":"2.0","id":5,"method":"manifest/get"}`（首页）；后续页 `params":{"cursor":"<token>"}`（§4.6） | 取插件级展示 manifest（可选；旧插件回 `-32601`，主机走 generic） |
 | `tools/call` | `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"3.2","arguments":{"value":1}}}` | 调能力（取代 INVOKE） |
 | `ping` | `{"jsonrpc":"2.0","id":4,"method":"ping"}` | 心跳（取代 HEARTBEAT） |
 
@@ -133,6 +135,7 @@ v1.6.x 起每个工具项可带可选元数据（`kind`/`unit`/`min`/`max`/`work
   字段表、约束、容错、向后兼容见 **§4.4**。`description` 作为能力别名进注册表（≤23 字节）；`name` 必须能解析成主键。
   **坏条目逐条丢弃并计数，不毁掉整次枚举**——由新入口 `axk_ddcp_parse_tools_page()`（或旧 `axk_ddcp_parse_tools*()`）完成。
 - `initialize` 的 `result.serverInfo.name/version` 由解析层给出，见 §4.5。
+- `manifest/get` 的插件级展示元数据（card/title/fields）见 §4.6；它与 `tools/list`、`tools/call` 完全独立。
 - 事件的 `params.name` 同样是 `"p.c"`。
 
 ### 4.3 错误码
@@ -313,9 +316,141 @@ for (;;) {
 
 ---
 
+### 4.6 `manifest/get` 插件级展示元数据（v1.6.3）
+
+`tools/list` 的元数据是**单个能力**的；一个能力通过 `arguments.value` 可返回多个物理量（如 AHT20 的
+`2.1`：0=温度 1=湿度 2=状态）。v1.6.3 新增**插件级展示元数据（manifest）**：插件声明一次，主机在
+`initialize` / `tools/list` 之后取一次，host 按 `card` 选渲染模板、按 `fields` 取数/显示。
+
+**载体选择**：新增独立方法 **`manifest/get`**，不改 `tools/list` 的工具项与分页结构，也不改
+`tools/call`（仍只返回 int16 `result.value`）。**旧插件不认识该方法 → 回 `-32601`；主机把
+`-32601`/`-32603`/超时/解析失败一律视为“没有 manifest”，走 `generic` 兜底，不阻塞握手、
+工具枚举或调用。** 新插件没有 manifest 也回 `-32601`（参考实现）；manifest 声明非法回 `-32603`。
+
+#### 4.6.1 请求与两阶段响应
+
+首次（拿到 header 页，不带 `fields`）：
+
+```json
+{"jsonrpc":"2.0","id":5,"method":"manifest/get"}
+```
+
+后续页（带不透明游标）：
+
+```json
+{"jsonrpc":"2.0","id":6,"method":"manifest/get","params":{"cursor":"0"}}
+```
+
+- 首次请求可省略 `params` 或给 `{}`；后续 `params.cursor` 的格式/转义/合法性规则与 §4.4.3 完全相同
+  （1..`AXK_DDCP_CURSOR_MAX`（8）字节可见 ASCII 0x21..0x7E；非法/越界 → `-32602 invalid cursor`）。
+- 参考插件的游标是 manifest `fields[]` 下标的十进制串：header 页 `nextCursor="0"`；fields 页
+  `nextCursor=start+k`（还有剩余字段时），最后一页省略。游标是不透明 token，主机只原样回传。
+
+**header 页**（首次、无 cursor；结果里不带 `fields`）：
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"card":"sensor","title":"温湿度","nextCursor":"0"}}
+```
+
+**fields 页**（带 cursor；结果里不带 card/title）：
+
+```json
+{"jsonrpc":"2.0","id":6,"result":{"fields":[
+  {"key":"T","name":"温度","platform":"sensor","device_class":"temperature","unit_of_measurement":"°C","state_class":"measurement","suggested_display_precision":1,"cap":1,"arg":0,"scale":0.01}
+],"nextCursor":"1"}}
+```
+
+- header 页 `card` / `title` 均可省略（空=不声明）；`card` 未知时主机按 `generic`；
+  `nextCursor` 只在还有字段页时出现。参考实现 `field_cnt` 1..8 时 header 页必带 `nextCursor:"0"`。
+- fields 页 `fields` 数组必在（参考实现每页 1..8 条；按行长自动切页）；最后一页**省略** `nextCursor`。
+  `fields` 页无 `card`/`title`（主机的 header 来自首页）；解析器对未知键跳过，不 fail-closed。
+- 两阶段设计保证“最坏单字段 + 游标”不会因为 card/title 挤爆 512 B；不要在一个响应里同时要求
+  header 与 fields。
+
+#### 4.6.2 `fields[]` 字段表（对齐 Home Assistant MQTT 词汇）
+
+| 字段 | 类型 | 约束（解码后的值） | 缺省 / 非法 |
+|---|---|---|---|
+| `key` | string | **必填**；ASCII 标识符（字母/数字/`_`/`-`/`.`），1..8 B；建议全 manifest 唯一（本实现不查重） | 缺失/非法 → 丢弃该 field 并计 `bad_fields` |
+| `name` | string | 可选展示名；UTF-8 可打印文本（禁控制字符 0x00..0x1F/0x7F），≤24 B | 缺省/非法 → 未知（空）；主机可用 key 兜底 |
+| `platform` | string | 可选；HA platform 名（`sensor`/`binary_sensor`/`switch`/`number`/`select`/`light`/`fan`/`cover`/`climate`/`lock`/`button`/`text` 等），ASCII 标识符 ≤16 B | 缺省/非法 → 未知；主机按 `card`→`generic` |
+| `device_class` | string | 可选；HA device class（`temperature`/`humidity`/`current`/`voltage`/`power`/`energy`/`enum` 等），ASCII 标识符 ≤24 B | 缺省/非法 → 未知 |
+| `unit_of_measurement` | string | 可选、**每字段独立**；UTF-8 可打印 ≤8 B。有 device_class 时**插件 MUST 用 HA 对该 class 允许的单位**（如 temperature: °C/°F/K；humidity: %；current: A/mA/μA；power: mW/W/kW…）；状态/枚举无单位就省略。DDCP 代码只校验长度/字符集，不内嵌完整 HA 单位表；主机可再校验并把不合规组合降级 `generic` | 缺省/非法 → 未知 |
+| `state_class` | string | 可选；精确 `measurement` / `total` / `total_increasing` → C 枚举 1/2/3（0=未知） | 未知/非法 → 0，字段保留，计 `meta_invalid` |
+| `suggested_display_precision` | int | 可选；纯整数 **0..9**（`AXK_DDCP_MANIFEST_PRECISION_MAX`） | 缺省/非法 → 未知 |
+| `summary` | bool | 可选；`true`=上卡面，`false`=只进详情页；**省略默认 true** | 非 bool → 未知并计 `meta_invalid`（仍按默认 true） |
+| `cap` | int | **必填**；能力号 0..255（与同一插件/同一 manifest 的 `plugin_id` 组合定位能力） | 缺失/非法 → 丢弃该 field 并计 `bad_fields` |
+| `arg` | int | 可选；绑定 `tools/call` 的 `arguments.value`，int16（−32768..32767） | 省略/非法 → 0（非法计 `meta_invalid`） |
+| `scale` | number | 可选；整数→物理量的比例，JSON **number token**（可小数/指数，如 `0.01`、`1e-3`），1..12 字符；省略=1。物理值 = 原始 int16 × scale（主机算，DDCP 不计算）。C API 原样存 token 字符串（避免浮点格式化分歧） | 缺省/非法 → 空（默认 1），计 `meta_invalid` |
+| `options` | array(string) | 可选（`enum`/`select` 用）；最多 **4** 项、每项 UTF-8 可打印 **1..8 B**；空数组=无 options | 非数组/超限/含非字符串或坏项 → 整体清空为未知并计 `meta_invalid` |
+
+- `working_current` 等 **能力级**元数据仍在 `tools/list`（§4.4.1），**不在 manifest 字段表里**；manifest
+  只做展示/取值绑定（`cap`/`arg`/`scale`），不替代 `tools/list`。
+- 字段的 `platform` 是**该字段**的 HA platform；manifest 的 `card` 是**主卡模板**（HA platform 名或
+  `generic`），主机维护 `HA platform → 渲染器` 静态注册表，未知模板用 generic。
+- 主机应把 `platform="enum"` 或带 `options` 的字段按枚举文本显示（不拼单位）；`device_class` 决定图标/允许单位；
+  多个字段可共用同一 `cap`、不同 `arg`（AHT20 的 T/H/S 共用 cap=1）。
+
+#### 4.6.3 C API / 两个后端
+
+| API | 说明 |
+|---|---|
+| `axk_ddcp_manifest_field_t` / `axk_ddcp_manifest_t` | 字段/整份 manifest 声明（固定缓冲，最多 8 字段；`scale` 是原样 number token 字符串） |
+| `axk_ddcp_manifest_page_t` + `axk_ddcp_parse_manifest_page(line,len,out,max,&page)` | 解析 header 或 fields 页；`page` 有 `count/bad_fields/overflow/meta_invalid/has_fields/has_card/card/has_title/title/has_next/next_cursor` |
+| `axk_ddcp_build_manifest_request(out,cap,id,cursor,&out_len)` | 组装首次/后续 `manifest/get` 请求 |
+| `axk_ddcp_build_manifest_header(out,cap,id,card,title,next_cursor,&out_len)` | 组装 header 页 |
+| `axk_ddcp_build_manifest_fields(out,cap,id,fields,n,next_cursor,&out_len)` | 组装 fields 页（1..8 条合法字段） |
+| `axk_ddcp_cjson_manifest_header()` / `axk_ddcp_cjson_manifest_fields()` | cJSON 后端同名对应；与零分配后端**逐字节一致** |
+| `axk_ddcp_manifest_iter_init/cursor/advance` | 主机翻页状态机（`AXK_DDCP_MANIFEST_PAGES_MAX`=9：1 header + 最多 8 fields 页；重复游标/超页数 → `AXK_ERROR`，必须停止） |
+| `axk_ddcp_plugin_set_manifest(p, manifest)` | 插件参考实现：`init` 之后设置/清除（NULL）manifest；只存指针不复制。无 manifest → `-32601`；声明非法 → `-32603`（主机按无 manifest 处理） |
+| `axk_ddcp_manifest_header_valid()` / `axk_ddcp_manifest_field_valid()` / `axk_ddcp_manifest_state_class_name()` | 两个 builder 共用的合法性校验与枚举名映射 |
+
+**主机合并流程**（建议）：
+
+1. `manifest_iter_init`；用 `manifest_iter_cursor`（NULL=首页）组装 `manifest/get` 请求；
+2. 解析页；首页保存 `card`/`title`；后续页把 `fields[]` 追加到自己的清单（最多 8 条）；
+3. 用 `manifest_iter_advance` 推进；`done` 即完成。重复游标/超页数/坏 nextCursor → 停止并当无 manifest；
+4. **任何** `-32601`/`-32603`/超时/解析失败/字段为空 → 全部丢弃，改走 `generic`；不得影响已完成的
+   `initialize`/`tools/list`/`tools/call`，也不得让主机卡在 manifest 请求上无限重试；
+5. `card`/`platform`/`device_class` 未知 → 相应渲染器降级 `generic`（仍显示 name/key + 原始值）；
+6. 无 manifest 的旧插件完全兼容：不会因缺 manifest 而握手失败，主机按 generic 显示 `serverInfo` 与工具信息。
+
+#### 4.6.4 容错与计数
+
+- **字段级容错**：field 不是对象、或缺少/非法 `key` / `cap` → 丢弃该 field 并 `page.bad_fields++`；
+  其余合法字段照常输出。可选属性非法（类型错、字符串超长/非标识符/含控制字符、未知 state_class、
+  precision 越界、summary 非 bool、scale 非 number/超长、options 非法）→ 该属性置未知/默认，`meta_invalid++`（每次出现一次），
+  **不丢 field、不失败整页**。
+- `page.meta_invalid` 只统计本页；`page.overflow` 表示合法字段超出调用方 `out` 容量（调用方应给足
+  `AXK_DDCP_MANIFEST_FIELDS_MAX` 或分页更小）。
+- **整页失败**：JSON 语法错（含 `scale` 的 number 语法非法，如 `01`）、顶层缺合法 `result`、`fields` 非数组、`nextCursor` 非法/非字符串（
+  `null`/空串视为无下一页）→ `AXK_ERROR`，`page` 清零；主机按无 manifest 处理。
+- 参考插件构造端：`axk_ddcp_plugin_set_manifest` 只接受 `field_cnt` 1..8；`reply_manifest` 在输出前校验
+  header 与全部字段（非法则回 `-32603`）；builder 按 512 B 行限自动减少本页字段数（合法最坏单字段页仍 ≤512）。
+- 不要求字段唯一性检查（建议 key 唯一）；没有 manifest 版本号/摘要字段。
+
+#### 4.6.5 行长、内存与示例
+
+- 行上限仍 **512 B**，不改 `AXK_DDCP_LINE_MAX`。实测最坏合法 **header 页 156 B**（card 16 B 满、
+  title 24 B 全引号、nextCursor 8 B 全引号）；最坏合法 **fields 页 485 B**（所有字符串上限、
+  name/unit/options 全引号、scale 12 位、4×8 B options、cap=255、arg=−32768、8 B 全引号游标）→ 均能一页装下。
+- RV32/ILP32 `sizeof` 实测：`axk_ddcp_manifest_field_t` **144 B**、`axk_ddcp_manifest_t` **1200 B**、
+  `axk_ddcp_manifest_page_t` **72 B**、`axk_ddcp_manifest_iter_t` **12 B**；`axk_ddcp_plugin_t`
+  因新增 `manifest` 指针变为 **568 B**（host 600 B），必须用新头重新编译插件/设备侧；
+  `axk_ddcp_tool_t` 98 B、`axk_ddcp_msg_t` 164 B、`framer` 524 B 均不变（v1.6.3 是小版本，末位 +1）。
+  主机可按需只为结果分配 `axk_ddcp_manifest_field_t out[8]`（1152 B）；参考插件只保存 manifest 指针，
+  静态 manifest 示例常驻由调用方分配。manifest 只在握手后取一次，无每帧开销。
+- 具体 AHT20（温度/湿度/状态）与 Power 板示例 manifest JSON/说明见
+  [manifest-examples.md](manifest-examples.md)。示例覆盖 3 字段与 8 字段两种规模。
+
+---
+
 ## 五、解析约束（设备侧）
 
 `axk_ddcp_parse()` 只做**受控子集**，为的是零动态分配、可预测耗时：
+
+> 例外：v1.6.3 的 `axk_ddcp_parse_manifest_page()` 为对齐 HA `scale` 单独支持 JSON number token（小数/指数）
+> 并原样捕获（≤12 字符）；通用 `axk_ddcp_parse()` 对 `tools/call` 等报文仍只接受整数。
 
 | 项 | 约束 |
 |---|---|

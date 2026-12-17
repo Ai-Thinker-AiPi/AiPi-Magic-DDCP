@@ -2,7 +2,7 @@
 
 > 想先跑通再读细节：先看 [plugin-quickstart.md](plugin-quickstart.md)（15 分钟），本文是**参考手册**。
 
-> 版本：v1.6.2 ｜ 2026-12-16 ｜ 适用对象：插件（从机）固件与应用开发者
+> 版本：v1.6.3 ｜ 2026-12-17 ｜ 适用对象：插件（从机）固件与应用开发者
 > 设备端：AiPi-OS（MCP client） ｜ 插件端：MCP server（实现方）
 > 本文为独立实现契约，不含设备内部实现细节。
 
@@ -14,7 +14,8 @@
 
 1. 按行读取请求；
 2. 按第 4 节定义应答；
-3. 可选地主动上报事件（受第 5 节速率约束）。
+3. 可选地主动上报事件（受第 5 节速率约束）；
+4. 可选地提供插件级展示 `manifest/get`（§4.7；旧插件/不提供时主机走 generic，不影响强制方法）。
 
 不在范围内：HTTP/SSE 传输、批量请求（batch）、`resources`、`prompts`、`sampling`。
 
@@ -71,7 +72,7 @@
 
 ## 4. 方法定义
 
-四类方法中，`initialize`、`tools/list`、`tools/call` 为强制实现，`notifications/event` 为可选；
+方法中 `initialize`、`tools/list`、`tools/call` 为强制实现，`notifications/event` 与 `manifest/get`（v1.6.3）为可选；
 强制/禁止的完整清单见第 6 节。
 
 ### 4.1 `initialize`（握手）
@@ -207,6 +208,33 @@ v1.6.x 带全部元数据的工具项示例：
 | 频率 | 不超过 10 Hz；持续高频上报会占满设备 1024 字节接收环并导致丢字节 |
 | 时机 | 仅在状态变化时发送，不使用周期心跳 |
 
+### 4.7 `manifest/get`（插件级展示元数据，可选，v1.6.3）
+
+可选方法，用于声明卡面/详情页展示什么、每个展示字段取哪个能力/参数。类型词对齐 Home Assistant MQTT
+（`platform` / `device_class` / `unit_of_measurement` / `state_class` 等）；`cap`/`arg`/`scale` 是 DDCP 绑定。
+**完整字段表/容错/最坏行宽见 [ddcp-mcp.md](ddcp-mcp.md) §4.6；示例见 [manifest-examples.md](manifest-examples.md)。**
+
+- 载体：独立方法 `manifest/get`（不是工具、不走 tools/list 分页，不改 tools/call）。
+- 回 `-32601`（未提供/不支持）或 `-32603`（声明非法）→ 主机视为无 manifest 走 generic；不得影响强制方法。
+- 请求：首次 `{"jsonrpc":"2.0","id":5,"method":"manifest/get"}`；后续 `params":{"cursor":"<token>"}`
+  （游标 1..8 B 可见 ASCII；非法/越界回 `-32602 invalid cursor`）。
+- 响应两阶段：**header 页** `{"result":{"card":"sensor","title":"温湿度","nextCursor":"0"}}`（无 cursor 的首次请求）；
+  **fields 页** `{"result":{"fields":[...],"nextCursor":"1"}}`（带 cursor 的请求；最后一页省略 nextCursor）。
+  参考实现 header 页 `nextCursor="0"`，fields 页游标是字段下标；每页按 512 B 自动缩页（合法最坏单字段页 485 B）。
+- `fields[]` 每项：必填 `key`（ASCII 标识符 1..8 B，字母/数字/_/-/.）与 `cap`（0..255）；可选
+  `name`≤24、`platform`≤16、`device_class`≤24、`unit_of_measurement`≤8、`state_class`（measurement/total/total_increasing）、
+  `suggested_display_precision` 0..9、`summary`（省略=true；false=只进详情页）、`arg`（int16，省略=0）、
+  `scale`（JSON number token≤12，省略=1，C API 存原样字符串如 "0.01"）、`options`（≤4 项×≤8 B 可打印文本）。
+  `unit_of_measurement` 每字段独立，必须符合 HA 对该 device_class 的允许单位；无单位/枚举字段省略。
+- 缺/非法 `key`/`cap` 的 field 丢弃（`bad_fields`）；非法可选属性置未知/默认（`meta_invalid`）但字段保留；
+  字段 `platform`/`card` 未知 → 主机按 generic；缺失整个 manifest 也走 generic。
+- C API：`axk_ddcp_manifest_t`（`.card/.title/.field_cnt/.fields[]`，最多 8 字段）、
+  `axk_ddcp_plugin_set_manifest(&p, &manifest)`（`axk_ddcp_plugin_init` 之后调用；NULL 清除；只存指针）；
+  设备侧 `axk_ddcp_parse_manifest_page()` + `axk_ddcp_manifest_iter_*` + `axk_ddcp_build_manifest_request()`；
+  builders `axk_ddcp_build_manifest_header()/fields()` 与 cJSON 对应函数逐字节一致。
+- 参考插件 `axk_ddcp_plugin_reply_manifest()` 在输出前校验 header/fields（非法回 `-32603`）；无配置回 `-32601`。
+  `manifest` 指向的声明由调用方静态存储，必须比插件实例活得久。
+
 ---
 
 ## 5. 时序与可靠性
@@ -297,6 +325,7 @@ printf '%s\n' '<请求>' | ./plugin_skeleton
 | T13 | v1.6：未知 kind、超长/含控制字符的 unit/desc、min>max、非法 cursor | 非法字段置未知且不丢工具（设备计 `meta_invalid`）；非法 cursor 回 `-32602`；不崩溃、不死循环 |
 | T14 | v1.6：`initialize` 的 serverInfo 中英文/引号转义/缺失/超 24 B | 设备解析出 name/version（或标志=未知）；握手不因缺 serverInfo 失败 |
 | T15 | v1.6.1/v1.6.2：工具带 `working_current`（含 0、65535、`"NC"`、缺省、负数/越界/非整数/其他字符串） | 合法值还原（NC=不检测，与未知/0mA 区分）；缺省/非法为未知且不丢工具；与能力自身的 unit/min/max 独立 |
+| T16 | v1.6.3：`manifest/get` header → fields 分页（AHT20 3 字段；8 字段大 manifest 多页）；无 manifest 插件 | 旧/无 manifest 回 `-32601` 主机 generic；每页 ≤512 B，按 nextCursor 收齐且字段与声明一致；重复/越界游标停止/`-32602`；缺 manifest 不影响 initialize/tools/call |
 
 ### 7.4 报文字节基线
 
@@ -334,10 +363,11 @@ printf '%s\n' '<请求>' | ./plugin_skeleton
 ```
 帧     一行 JSON，'\n' 结束，UTF-8，不超过 512 字节
 角色   设备 = client，插件 = server
-方法   initialize / notifications/initialized / tools/list / tools/call / ping
+方法   initialize / notifications/initialized / tools/list / tools/call / ping；v1.6.3 可选 manifest/get
 工具   name = "<plugin_id>.<cap_id>"，description 不超过 23 字节，禁 inputSchema
 元数据 kind=sensor/actuator/interaction/control/compute；unit≤8 B、desc≤48 B（UTF-8 可打印、禁控制字符）、min/max int16、working_current 0..65535 mA 或 "NC"(不检测) 可选且带 presence（缺省=未知）
 分页   tools/list params.cursor（1..8 B 可见 ASCII 不透明）→ result.nextCursor；最后一页省略；每页 ≤8 条、单行 ≤512 B、最多 8 页；重试同 id 同 cursor
+manifest/get 首次→header{card,title,nextCursor}；带 cursor→fields[]{...}（按512B分页）；card/platform/device_class 用 HA 词汇；cap+arg+scale 绑定能力；旧插件-32601→generic
 参数   arguments.value，int16
 结果   result.value（推荐）或 result.structuredContent.value；result.value 优先
 错误   error{code,message}，标准码 -32700/-32600/-32601/-32602/-32603
