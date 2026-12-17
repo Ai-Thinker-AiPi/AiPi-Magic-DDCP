@@ -38,6 +38,15 @@
 #ifndef AXK_DDCP_PLUGIN_PAGE_MAX
 #define AXK_DDCP_PLUGIN_PAGE_MAX AXK_DDCP_TOOLS_MAX
 #endif
+/**
+ * @brief 是否编译 v1.6.3 插件级 manifest/get 应答（默认1保持协议完整）
+ *
+ * 不提供展示元数据的极小Flash目标可编译置0：handler不保留manifest应答分支/字符串，
+ * 链接器可裁掉manifest builder；manifest/get将按未知方法-32601（设备走generic）。
+ */
+#ifndef AXK_DDCP_PLUGIN_ENABLE_MANIFEST
+#define AXK_DDCP_PLUGIN_ENABLE_MANIFEST 1U
+#endif
 #if (AXK_DDCP_PLUGIN_PAGE_MAX < 1U) || (AXK_DDCP_PLUGIN_PAGE_MAX > AXK_DDCP_TOOLS_MAX)
 #error "AXK_DDCP_PLUGIN_PAGE_MAX must be in 1..AXK_DDCP_TOOLS_MAX"
 #endif
@@ -399,6 +408,7 @@ static void axk_ddcp_plugin_reply_tools(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
     }
 }
 
+#if (AXK_DDCP_PLUGIN_ENABLE_MANIFEST != 0U)
 /**
  * @brief 应答 manifest/get（v1.6.3）：header 页 + 按 512 B 行限自动分页的 fields 页
  *
@@ -473,6 +483,8 @@ static void axk_ddcp_plugin_reply_manifest(axk_ddcp_plugin_t *p, axk_ddcp_req_t 
         p->errors++;
     }
 }
+
+#endif /* AXK_DDCP_PLUGIN_ENABLE_MANIFEST */
 
 /**
  * @brief 应答 initialize
@@ -624,8 +636,10 @@ static void axk_ddcp_plugin_handle(axk_ddcp_plugin_t *p)
         axk_ddcp_plugin_reply_tools(p, &req);
     } else if (strcmp(req.msg.method, AXK_DDCP_M_TOOLS_CALL) == 0) {
         axk_ddcp_plugin_handle_call(p, &req);
+#if (AXK_DDCP_PLUGIN_ENABLE_MANIFEST != 0U)
     } else if (strcmp(req.msg.method, AXK_DDCP_M_MANIFEST_GET) == 0) {
         axk_ddcp_plugin_reply_manifest(p, &req);
+#endif
     } else if (strcmp(req.msg.method, "ping") == 0) {
         axk_ddcp_plugin_reply_pong(p, &req);
     } else {
