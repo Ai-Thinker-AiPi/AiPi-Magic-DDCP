@@ -101,6 +101,42 @@
 /** @brief 一次 tools/list 枚举客户端最多翻的页数（每页至少 1 条工具，共最多 8 条） */
 #define AXK_DDCP_TOOLS_PAGES_MAX AXK_DDCP_TOOLS_MAX
 
+/** @brief 插件级展示 manifest（manifest/get）的字段数上限 */
+#define AXK_DDCP_MANIFEST_FIELDS_MAX      8U
+
+/** @brief manifest 字段 key 最大字节数（ASCII 标识符：字母/数字/_/-/.，不含结尾零） */
+#define AXK_DDCP_MANIFEST_KEY_MAX         8U
+
+/** @brief manifest 展示名最大字节数（UTF-8 解码后，不含结尾零） */
+#define AXK_DDCP_MANIFEST_NAME_MAX        24U
+
+/** @brief manifest platform 最大字节数（HA platform 名，ASCII 标识符，不含结尾零） */
+#define AXK_DDCP_MANIFEST_PLATFORM_MAX    16U
+
+/** @brief manifest device_class 最大字节数（HA device class 名，ASCII 标识符，不含结尾零） */
+#define AXK_DDCP_MANIFEST_DEVICE_CLASS_MAX 24U
+
+/** @brief manifest card 最大字节数（HA platform 名 / generic，ASCII 标识符，不含结尾零） */
+#define AXK_DDCP_MANIFEST_CARD_MAX        16U
+
+/** @brief manifest title 最大字节数（UTF-8 解码后，不含结尾零） */
+#define AXK_DDCP_MANIFEST_TITLE_MAX       24U
+
+/** @brief manifest scale 最大字节数（JSON number token 原样存放，不含结尾零） */
+#define AXK_DDCP_MANIFEST_SCALE_MAX       12U
+
+/** @brief manifest options 每条最多选项数 */
+#define AXK_DDCP_MANIFEST_OPTIONS_MAX     4U
+
+/** @brief manifest options 每个选项最大字节数（UTF-8 解码后，不含结尾零） */
+#define AXK_DDCP_MANIFEST_OPTION_MAX      8U
+
+/** @brief manifest suggested_display_precision 最大值（0..9） */
+#define AXK_DDCP_MANIFEST_PRECISION_MAX   9U
+
+/** @brief manifest/get 客户端最多翻的页数：1 个 header 页 + 最多 8 个 fields 页 */
+#define AXK_DDCP_MANIFEST_PAGES_MAX       (AXK_DDCP_MANIFEST_FIELDS_MAX + 1U)
+
 /** @brief 方法名：握手 */
 #define AXK_DDCP_M_INITIALIZE       "initialize"
 
@@ -118,6 +154,9 @@
 
 /** @brief 方法名：插件事件上报 */
 #define AXK_DDCP_M_EVENT            "notifications/event"
+
+/** @brief 方法名：取插件级展示 manifest（v1.6.3） */
+#define AXK_DDCP_M_MANIFEST_GET     "manifest/get"
 
 /** @brief JSON-RPC 错误码：解析失败 */
 #define AXK_DDCP_E_PARSE        (-32700)
@@ -190,7 +229,7 @@ typedef struct axk_ddcp_msg {
     char            text[AXK_DDCP_TEXT_MAX];    /**< 错误消息或工具/事件名 */
     char            server_name[AXK_DDCP_SERVER_INFO_MAX + 1U];    /**< initialize result.serverInfo.name（仅 has_server_name=1 时有效） */
     char            server_version[AXK_DDCP_SERVER_INFO_MAX + 1U]; /**< initialize result.serverInfo.version（仅 has_server_version=1 时有效） */
-    char            cursor[AXK_DDCP_CURSOR_MAX + 1U];               /**< tools/list 请求 params.cursor（仅 has_cursor=1 时有效） */
+char            cursor[AXK_DDCP_CURSOR_MAX + 1U];               /**< tools/list / manifest/get 请求 params.cursor（仅 has_cursor=1 时有效） */
     uint8_t         has_server_name;            /**< 1 表示 serverInfo.name 给出且合法（≤24 字节） */
     uint8_t         has_server_version;         /**< 1 表示 serverInfo.version 给出且合法（≤24 字节） */
     uint8_t         has_cursor;                 /**< 1 表示请求带合法的 params.cursor */
@@ -504,6 +543,118 @@ const char *axk_ddcp_tools_iter_cursor(const axk_ddcp_tools_iter_t *it);
 int32_t axk_ddcp_tools_iter_advance(axk_ddcp_tools_iter_t *it, const axk_ddcp_tools_page_t *page);
 
 /**
+ * @brief manifest state_class 取值（对齐 HA：measurement / total / total_increasing）
+ *
+ * @note 0 = 未声明/未知；线上用字符串，C 侧用 1..3 枚举。
+ */
+typedef enum axk_ddcp_manifest_state_class {
+    AXK_DDCP_MANIFEST_STATE_CLASS_NONE = 0,
+    AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT = 1,
+    AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL = 2,
+    AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING = 3
+} axk_ddcp_manifest_state_class_t;
+
+/**
+ * @brief 插件级展示 manifest 的一个字段（v1.6.3）
+ *
+ * @note 字符串都是固定缓冲、NUL 结尾；除 key 外的字符串空串 = 未声明/未知。
+ *       `key` 是 ASCII 标识符（字母/数字/_/-/.，1..8 B）；`cap`（能力号）必填。
+ *       `arg` 省略时按 0 解析，builder 总是输出 `arg`。
+ *       `scale` 是整数→物理量的 JSON number **原样 token**（如 "0.01"），空串 = 1（不缩放）。
+ *       `has_summary=0` 时展示语义默认 true（上卡面）；要隐藏到详情页用 has_summary=1, summary=0。
+ */
+typedef struct axk_ddcp_manifest_field {
+    char    key[AXK_DDCP_MANIFEST_KEY_MAX + 1U];                   /**< 字段 key（必填，ASCII 标识符） */
+    char    name[AXK_DDCP_MANIFEST_NAME_MAX + 1U];                /**< 展示名（可选；空=未知） */
+    char    platform[AXK_DDCP_MANIFEST_PLATFORM_MAX + 1U];        /**< HA platform（可选；空=未知） */
+    char    device_class[AXK_DDCP_MANIFEST_DEVICE_CLASS_MAX + 1U]; /**< HA device_class（可选；空=未知） */
+    char    unit_of_measurement[AXK_DDCP_UNIT_MAX + 1U];          /**< 单位（可选；空=未知，HA 允许值由插件/主机校验） */
+    char    scale[AXK_DDCP_MANIFEST_SCALE_MAX + 1U];              /**< 缩放 JSON number token（可选；空=1） */
+    char    options[AXK_DDCP_MANIFEST_OPTIONS_MAX][AXK_DDCP_MANIFEST_OPTION_MAX + 1U]; /**< enum 选项 */
+    int16_t arg;                                                    /**< 绑定的 arguments.value（默认 0） */
+    uint8_t cap;                                                    /**< 绑定的能力号（必填，0..255） */
+    uint8_t options_count;                                          /**< options 条数（0..4） */
+    uint8_t state_class;                                            /**< axk_ddcp_manifest_state_class_t 值 */
+    uint8_t has_precision;                                          /**< 1 = precision 有效 */
+    uint8_t precision;                                              /**< suggested_display_precision（0..9） */
+    uint8_t has_summary;                                            /**< 1 = summary 有效；0 = 默认 true */
+    uint8_t summary;                                                /**< 是否上卡面（has_summary=1 时有效） */
+} axk_ddcp_manifest_field_t;
+
+/**
+ * @brief 插件级展示 manifest 声明（插件参考实现使用；字段数组内嵌）
+ *
+ * @note 也用于示例/测试；设备侧解析单页时用 `axk_ddcp_parse_manifest_page()` 写入单独的
+ *       `axk_ddcp_manifest_field_t out[]`，不要求分配整个本结构体。
+ */
+typedef struct axk_ddcp_manifest {
+    char                    card[AXK_DDCP_MANIFEST_CARD_MAX + 1U];   /**< 主卡片模板：HA platform 名或 generic；空=不声明 */
+    char                    title[AXK_DDCP_MANIFEST_TITLE_MAX + 1U]; /**< 可选展示标题；空=不声明 */
+    axk_ddcp_manifest_field_t fields[AXK_DDCP_MANIFEST_FIELDS_MAX];  /**< 字段声明（最多 8 条） */
+    uint32_t                field_cnt;                               /**< 有效字段数（1..8） */
+} axk_ddcp_manifest_t;
+
+/**
+ * @brief manifest/get 一页的解析摘要
+ */
+typedef struct axk_ddcp_manifest_page {
+    uint32_t count;          /**< 本页成功写入 out 的字段数 */
+    uint32_t bad_fields;     /**< 缺/非法 key 或 cap 而被丢弃的字段对象数 */
+    uint32_t overflow;       /**< 合法字段超出 out 容量的条数 */
+    uint32_t meta_invalid;   /**< 被忽略的非法可选属性次数（不使整页失败） */
+    uint8_t  has_fields;     /**< 1 = 本页 result 带 fields 数组（header 页通常为 0） */
+    uint8_t  has_card;       /**< 1 = 本页带合法 card */
+    char     card[AXK_DDCP_MANIFEST_CARD_MAX + 1U];
+    uint8_t  has_title;      /**< 1 = 本页带合法 title */
+    char     title[AXK_DDCP_MANIFEST_TITLE_MAX + 1U];
+    uint8_t  has_next;       /**< 1 = 响应带非空 nextCursor，应继续请求 */
+    char     next_cursor[AXK_DDCP_CURSOR_MAX + 1U]; /**< 下一页游标；has_next=0 时为空串 */
+} axk_ddcp_manifest_page_t;
+
+/**
+ * @brief 解析 manifest/get 响应的一页（header 页或 fields 页）
+ *
+ * @param[in]  line  报文正文（不含换行），不可为空
+ * @param[in]  len   字节数，1..AXK_DDCP_LINE_MAX
+ * @param[out] out   字段数组；可为空仅当 max==0（只为读 header/nextCursor）；最多写 max 条
+ * @param[in]  max   out 容量（0..任意；常见 AXK_DDCP_MANIFEST_FIELDS_MAX）
+ * @param[out] page  页摘要，不可为空；成功前清零
+ * @return     int32_t AXK_OK 成功；AXK_ERROR 参数非法、JSON 结构非法或 nextCursor 畸形
+ * @note  缺 key/cap 的字段丢弃并计 bad_fields；非法可选属性置未知并计 meta_invalid，不失败整页。
+ *        header 页（首次无 cursor 的响应）只含 card/title/nextCursor；fields 页含 fields/nextCursor。
+ *        解析只接受本方法成功 result 的字段（unknown key 跳过，不 fail-closed）。
+ */
+int32_t axk_ddcp_parse_manifest_page(const char *line, uint32_t len,
+                                     axk_ddcp_manifest_field_t *out, uint32_t max,
+                                     axk_ddcp_manifest_page_t *page);
+
+/**
+ * @brief manifest/get 客户端翻页状态（header 页 + fields 页，带页数上限）
+ */
+typedef struct axk_ddcp_manifest_iter {
+    char    cursor[AXK_DDCP_CURSOR_MAX + 1U];
+    uint8_t has_cursor; /**< 0 = 首次（header 页请求）；1 = 带 cursor */
+    uint8_t pages;      /**< 已经 advance 过的页数 */
+    uint8_t done;       /**< 1 = 已收到没有下一页的一页 */
+} axk_ddcp_manifest_iter_t;
+
+/** @brief 初始化 manifest 翻页状态（首页，不带 cursor） */
+int32_t axk_ddcp_manifest_iter_init(axk_ddcp_manifest_iter_t *it);
+/** @brief 取本次 manifest/get 请求的 cursor；NULL = 首次请求（不带 cursor） */
+const char *axk_ddcp_manifest_iter_cursor(const axk_ddcp_manifest_iter_t *it);
+/** @brief 用一页解析结果推进状态；AXK_ERROR = 分页非法（重复游标/超页数等），必须停止 */
+int32_t axk_ddcp_manifest_iter_advance(axk_ddcp_manifest_iter_t *it, const axk_ddcp_manifest_page_t *page);
+
+/**
+ * @brief 校验 manifest 声明/构造输入是否合法（两个 builder 共用同一口径）
+ * @return 1 = 合法；0 = 非法（长度为 0 的可选字符串表示未声明，按合法处理）
+ */
+int32_t axk_ddcp_manifest_header_valid(const char *card, const char *title);
+int32_t axk_ddcp_manifest_field_valid(const axk_ddcp_manifest_field_t *field);
+/** @brief state_class 枚举名（0/未知返回 NULL）；用于线上字符串映射 */
+const char *axk_ddcp_manifest_state_class_name(uint8_t state_class);
+
+/**
  * @brief 取字符串的 UTF-8 边界截断长度（不超过 max_bytes，且不劈开多字节字符）
  *
  * @param[in] text       以 NUL 结尾的字符串，可为空（空返回 0）
@@ -525,6 +676,35 @@ uint32_t axk_ddcp_utf8_clip(const char *text, uint32_t max_bytes);
  */
 int32_t axk_ddcp_build_tools_list_request(char *out, uint32_t cap, uint16_t id, const char *cursor,
                                           uint32_t *out_len);
+
+/**
+ * @brief 组装 manifest/get 请求（首次无 cursor；后续带 cursor）
+ * @note  cursor 与 tools/list 同规则：1..AXK_DDCP_CURSOR_MAX 字节可见 ASCII，按 JSON 转义。
+ */
+int32_t axk_ddcp_build_manifest_request(char *out, uint32_t cap, uint16_t id, const char *cursor,
+                                        uint32_t *out_len);
+
+/**
+ * @brief 组装 manifest header 页（result.card/title/nextCursor；不带 fields）
+ *
+ * @param[in] card        HA platform 名/generic，NULL 或空串 = 不输出
+ * @param[in] title       展示标题，NULL 或空串 = 不输出
+ * @param[in] next_cursor 非空 = 输出 nextCursor（首字段页游标 "0"）；NULL/空 = 最后一页
+ */
+int32_t axk_ddcp_build_manifest_header(char *out, uint32_t cap, uint16_t id,
+                                       const char *card, const char *title,
+                                       const char *next_cursor, uint32_t *out_len);
+
+/**
+ * @brief 组装 manifest fields 页（result.fields/nextCursor；不带 card/title）
+ *
+ * @param[in] fields 字段数组，n=1..AXK_DDCP_MANIFEST_FIELDS_MAX；每条必须通过 field_valid
+ * @param[in] n      本页字段数
+ * @note 两个后端逐字节一致；最终单行 >512 B 返回 AXK_ERROR（插件 reply 会减少每页条数）。
+ */
+int32_t axk_ddcp_build_manifest_fields(char *out, uint32_t cap, uint16_t id,
+                                       const axk_ddcp_manifest_field_t *fields, uint32_t n,
+                                       const char *next_cursor, uint32_t *out_len);
 
 /**
  * @brief 组装成功应答（紧凑档：只带 result.value）

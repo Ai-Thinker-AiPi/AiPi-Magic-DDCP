@@ -386,6 +386,81 @@ static void axk_ddcp_plugin_reply_tools(axk_ddcp_plugin_t *p, axk_ddcp_req_t *re
 }
 
 /**
+ * @brief 应答 manifest/get（v1.6.3）：header 页 + 按 512 B 行限自动分页的 fields 页
+ *
+ * @note 无 manifest / 声明非法 → -32601 或 -32603；设备侧一律按「没有 manifest」走 generic。
+ *       首次请求（无 cursor）回 header 页，nextCursor="0"（如 field_cnt>0）；
+ *       带 cursor 的请求回 fields 页，游标为字段数组下标（十进制）。
+ */
+static void axk_ddcp_plugin_reply_manifest(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
+{
+    const axk_ddcp_manifest_t *m = p->manifest;
+    uint32_t len = 0U;
+    uint32_t i;
+    int32_t  rc = AXK_ERROR;
+    char     next[AXK_DDCP_CURSOR_MAX + 1U];
+
+    if ((m == NULL) || (m->field_cnt == 0U) || (m->field_cnt > (uint32_t)AXK_DDCP_MANIFEST_FIELDS_MAX)) {
+        axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_METHOD, "manifest not available");
+        return;
+    }
+    if ((axk_ddcp_manifest_header_valid(m->card, m->title) == 0) ||
+        (strlen(m->card) > (size_t)AXK_DDCP_MANIFEST_CARD_MAX) ||
+        (strlen(m->title) > (size_t)AXK_DDCP_MANIFEST_TITLE_MAX)) {
+        axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_INTERNAL, "manifest invalid");
+        return;
+    }
+    for (i = 0U; i < m->field_cnt; i++) {
+        if (axk_ddcp_manifest_field_valid(&m->fields[i]) == 0) {
+            axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_INTERNAL, "manifest invalid");
+            return;
+        }
+    }
+
+    if (req->msg.has_cursor == 0U) {
+        axk_ddcp_plugin_u32_str(0U, next);      /* 字段页第一页游标 */
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+        rc = axk_ddcp_cjson_manifest_header(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json,
+                                            m->card, m->title, next, &len);
+#else
+        rc = axk_ddcp_build_manifest_header(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id,
+                                            m->card, m->title, next, &len);
+#endif
+    } else {
+        uint32_t start = 0U;
+        uint32_t remain;
+        uint32_t k;
+
+        if (axk_ddcp_plugin_cursor_index(req->msg.cursor, m->field_cnt, &start) != AXK_OK) {
+            axk_ddcp_plugin_reply_error(p, req, AXK_DDCP_E_PARAMS, "invalid cursor");
+            return;
+        }
+        remain = m->field_cnt - start;
+        for (k = remain; k > 0U; k--) {
+            next[0] = '\0';
+            if ((start + k) < m->field_cnt) {
+                axk_ddcp_plugin_u32_str(start + k, next);
+            }
+#if AXK_DDCP_PLUGIN_HAVE_CJSON
+            rc = axk_ddcp_cjson_manifest_fields(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->json,
+                                                m->fields + start, k,
+                                                (next[0] != '\0') ? next : NULL, &len);
+#else
+            rc = axk_ddcp_build_manifest_fields(p->framer.line, AXK_DDCP_PLUGIN_LINE, req->msg.id,
+                                                m->fields + start, k,
+                                                (next[0] != '\0') ? next : NULL, &len);
+#endif
+            if (rc == AXK_OK) {
+                break;
+            }
+        }
+    }
+    if ((rc != AXK_OK) || (axk_ddcp_plugin_flush(p, len) != AXK_OK)) {
+        p->errors++;
+    }
+}
+
+/**
  * @brief 应答 initialize
  */
 static void axk_ddcp_plugin_reply_initialize(axk_ddcp_plugin_t *p, axk_ddcp_req_t *req)
@@ -535,6 +610,8 @@ static void axk_ddcp_plugin_handle(axk_ddcp_plugin_t *p)
         axk_ddcp_plugin_reply_tools(p, &req);
     } else if (strcmp(req.msg.method, AXK_DDCP_M_TOOLS_CALL) == 0) {
         axk_ddcp_plugin_handle_call(p, &req);
+    } else if (strcmp(req.msg.method, AXK_DDCP_M_MANIFEST_GET) == 0) {
+        axk_ddcp_plugin_reply_manifest(p, &req);
     } else if (strcmp(req.msg.method, "ping") == 0) {
         axk_ddcp_plugin_reply_pong(p, &req);
     } else {
@@ -589,6 +666,19 @@ int32_t axk_ddcp_plugin_init(axk_ddcp_plugin_t *p, const axk_ddcp_plugin_cap_t *
     p->server_name = server_name;
     p->server_ver = server_ver;
     (void)axk_ddcp_framer_reset(&p->framer);
+    return AXK_OK;
+}
+
+int32_t axk_ddcp_plugin_set_manifest(axk_ddcp_plugin_t *p, const axk_ddcp_manifest_t *manifest)
+{
+    if (p == NULL) {
+        return AXK_ERROR;
+    }
+    if ((manifest != NULL) &&
+        ((manifest->field_cnt == 0U) || (manifest->field_cnt > (uint32_t)AXK_DDCP_MANIFEST_FIELDS_MAX))) {
+        return AXK_ERROR;
+    }
+    p->manifest = manifest;
     return AXK_OK;
 }
 

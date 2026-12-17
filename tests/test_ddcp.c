@@ -1703,6 +1703,175 @@ int main(void)
               "has=0 时 nc 位被忽略，输出未知而非 NC");
     }
 
+    /* 63. v1.6.3 manifest/get：请求组装、header/fields 页解析、容错、翻页状态、最坏行宽 */
+    {
+        char                     req[512];
+        char                     big[600];
+        char                     cur[AXK_DDCP_CURSOR_MAX + 1U];
+        uint32_t                 rlen = 0U;
+        uint32_t                 blen = 0U;
+        axk_ddcp_msg_t           msg;
+        axk_ddcp_manifest_field_t f[AXK_DDCP_MANIFEST_FIELDS_MAX];
+        axk_ddcp_manifest_field_t out[AXK_DDCP_MANIFEST_FIELDS_MAX];
+        axk_ddcp_manifest_page_t page;
+        axk_ddcp_manifest_iter_t it;
+        uint32_t i;
+        static const char *const messy =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"card\":\"sensor\",\"title\":\"t\",\"fields\":["
+            "{\"key\":\"ok\",\"platform\":\"sensor\",\"cap\":1,\"arg\":0,\"name\":123,"
+            "\"device_class\":\"bad class\",\"state_class\":\"unknown\",\"suggested_display_precision\":99,"
+            "\"summary\":\"yes\",\"scale\":\"0.01\",\"options\":[\"a\",5]},"
+            "{\"key\":\"nocap\",\"platform\":\"sensor\"},"
+            "{\"key\":\"bad key\",\"cap\":2},"
+            "{\"key\":\"ok2\",\"cap\":3,\"arg\":7}]}}";
+        static const char *const badnext =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"card\":\"sensor\",\"nextCursor\":\"123456789\"}}";
+
+        check((axk_ddcp_build_manifest_request(req, (uint32_t)sizeof(req), 21U, NULL, &rlen) == AXK_OK) &&
+              (axk_ddcp_parse(req, rlen, &msg) == AXK_OK) && (msg.kind == AXK_DDCP_KIND_REQUEST) &&
+              (strcmp(msg.method, AXK_DDCP_M_MANIFEST_GET) == 0) && (msg.has_cursor == 0U) &&
+              (msg.id == 21U), "manifest/get 首页请求（无 cursor）");
+        check((axk_ddcp_build_manifest_request(req, (uint32_t)sizeof(req), 22U, "0", &rlen) == AXK_OK) &&
+              (axk_ddcp_parse(req, rlen, &msg) == AXK_OK) && (msg.has_cursor == 1U) &&
+              (strcmp(msg.cursor, "0") == 0) && (msg.id == 22U), "manifest/get 带 cursor 请求");
+        check(axk_ddcp_build_manifest_request(req, (uint32_t)sizeof(req), 23U, "bad cursor", &rlen) == AXK_ERROR,
+              "manifest/get 非法 cursor（含空格）应拒绝");
+
+        check((axk_ddcp_build_manifest_header(big, (uint32_t)sizeof(big), 30U, "sensor", "温湿度", "0", &blen) ==
+               AXK_OK) &&
+              (blen <= (uint32_t)AXK_DDCP_LINE_MAX) && (strstr(big, "\"card\":\"sensor\"") != NULL),
+              "manifest header 页组装");
+        check((axk_ddcp_parse_manifest_page(big, blen, out, AXK_DDCP_MANIFEST_FIELDS_MAX, &page) == AXK_OK) &&
+              (page.has_card == 1U) && (strcmp(page.card, "sensor") == 0) && (page.has_title == 1U) &&
+              (strcmp(page.title, "温湿度") == 0) && (page.count == 0U) && (page.has_fields == 0U) &&
+              (page.has_next == 1U) && (strcmp(page.next_cursor, "0") == 0), "manifest header 页解析");
+
+        (void)memset(f, 0, sizeof(f));
+        (void)strncpy(f[0].key, "T", sizeof(f[0].key) - 1U);
+        (void)strncpy(f[0].name, "温度", sizeof(f[0].name) - 1U);
+        (void)strncpy(f[0].platform, "sensor", sizeof(f[0].platform) - 1U);
+        (void)strncpy(f[0].device_class, "temperature", sizeof(f[0].device_class) - 1U);
+        (void)strncpy(f[0].unit_of_measurement, "\xC2\xB0" "C", sizeof(f[0].unit_of_measurement) - 1U);
+        (void)strncpy(f[0].scale, "0.01", sizeof(f[0].scale) - 1U);
+        f[0].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT;
+        f[0].has_precision = 1U;
+        f[0].precision = 1U;
+        f[0].has_summary = 1U;
+        f[0].summary = 0U;
+        f[0].cap = 1U;
+        f[0].arg = 0;
+        (void)strncpy(f[1].key, "S", sizeof(f[1].key) - 1U);
+        (void)strncpy(f[1].name, "状态", sizeof(f[1].name) - 1U);
+        (void)strncpy(f[1].platform, "sensor", sizeof(f[1].platform) - 1U);
+        f[1].cap = 1U;
+        f[1].arg = 2;
+        (void)strncpy(f[2].key, "M", sizeof(f[2].key) - 1U);
+        (void)strncpy(f[2].name, "模式", sizeof(f[2].name) - 1U);
+        (void)strncpy(f[2].platform, "select", sizeof(f[2].platform) - 1U);
+        (void)strncpy(f[2].device_class, "enum", sizeof(f[2].device_class) - 1U);
+        (void)strncpy(f[2].options[0], "off", sizeof(f[2].options[0]) - 1U);
+        (void)strncpy(f[2].options[1], "on", sizeof(f[2].options[1]) - 1U);
+        (void)strncpy(f[2].options[2], "auto", sizeof(f[2].options[2]) - 1U);
+        f[2].options_count = 3U;
+        f[2].cap = 2U;
+        f[2].arg = 3;
+        check(axk_ddcp_manifest_field_valid(&f[0]) && axk_ddcp_manifest_field_valid(&f[1]) &&
+              axk_ddcp_manifest_field_valid(&f[2]), "manifest field 合法校验");
+        check((axk_ddcp_build_manifest_fields(big, (uint32_t)sizeof(big), 31U, f, 3U, "3", &blen) == AXK_OK) &&
+              (blen <= (uint32_t)AXK_DDCP_LINE_MAX) && (strstr(big, "\"scale\":0.01") != NULL) &&
+              (strstr(big, "\"state_class\":\"measurement\"") != NULL) &&
+              (strstr(big, "\"summary\":false") != NULL) &&
+              (strstr(big, "\"options\":[\"off\",\"on\",\"auto\"]") != NULL),
+              "manifest fields 页组装（含 scale/state_class/precision/summary/options）");
+        (void)memset(out, 0, sizeof(out));
+        check((axk_ddcp_parse_manifest_page(big, blen, out, AXK_DDCP_MANIFEST_FIELDS_MAX, &page) == AXK_OK) &&
+              (page.count == 3U) && (page.bad_fields == 0U) && (page.overflow == 0U) &&
+              (page.meta_invalid == 0U) && (page.has_fields == 1U) && (page.has_next == 1U) &&
+              (page.has_card == 0U) && (strcmp(page.next_cursor, "3") == 0), "manifest fields 页解析");
+        check((strcmp(out[0].key, "T") == 0) && (strcmp(out[0].name, "温度") == 0) &&
+              (strcmp(out[0].platform, "sensor") == 0) && (strcmp(out[0].device_class, "temperature") == 0) &&
+              (strcmp(out[0].unit_of_measurement, "\xC2\xB0" "C") == 0) &&
+              (strcmp(out[0].scale, "0.01") == 0) &&
+              (out[0].state_class == (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT) &&
+              (out[0].has_precision == 1U) && (out[0].precision == 1U) &&
+              (out[0].has_summary == 1U) && (out[0].summary == 0U) &&
+              (out[0].cap == 1U) && (out[0].arg == 0), "manifest 字段往返（全属性）");
+        check((strcmp(out[1].key, "S") == 0) && (out[1].arg == 2) && (out[1].has_precision == 0U) &&
+              (out[1].state_class == 0U) && (out[1].scale[0] == '\0'), "manifest 字段往返（缺省属性）");
+        check((out[2].options_count == 3U) && (strcmp(out[2].options[0], "off") == 0) &&
+              (strcmp(out[2].options[2], "auto") == 0) && (strcmp(out[2].device_class, "enum") == 0) &&
+              (out[2].arg == 3) && (out[2].cap == 2U), "manifest 字段往返（options/device_class）");
+
+        (void)memset(out, 0, sizeof(out));
+        check((axk_ddcp_parse_manifest_page(messy, (uint32_t)strlen(messy), out,
+                                            AXK_DDCP_MANIFEST_FIELDS_MAX, &page) == AXK_OK) &&
+              (page.count == 2U) && (page.bad_fields == 2U) && (page.overflow == 0U) &&
+              (page.meta_invalid == 7U) && (page.has_card == 1U) && (page.has_title == 1U) &&
+              (page.has_fields == 1U) && (page.has_next == 0U), "manifest 容错计数（坏字段/坏可选属性）");
+        check((strcmp(out[0].key, "ok") == 0) && (out[0].cap == 1U) && (out[0].arg == 0) &&
+              (out[0].name[0] == '\0') && (out[0].device_class[0] == '\0') && (out[0].state_class == 0U) &&
+              (out[0].has_precision == 0U) && (out[0].has_summary == 0U) && (out[0].scale[0] == '\0') &&
+              (out[0].options_count == 0U), "manifest 非法可选属性置未知但字段保留");
+        check((strcmp(out[1].key, "ok2") == 0) && (out[1].cap == 3U) && (out[1].arg == 7),
+              "manifest 容错后后续合法字段仍正常");
+        check(axk_ddcp_parse_manifest_page(badnext, (uint32_t)strlen(badnext), out,
+                                           AXK_DDCP_MANIFEST_FIELDS_MAX, &page) == AXK_ERROR,
+              "manifest nextCursor 超长 → 整页解析失败");
+
+        /* 翻页状态机：header("0") → fields("3") → done；重复游标必须拒绝 */
+        check((axk_ddcp_manifest_iter_init(&it) == AXK_OK) && (axk_ddcp_manifest_iter_cursor(&it) == NULL),
+              "manifest iter 首态（无 cursor）");
+        (void)memset(&page, 0, sizeof(page));
+        page.has_next = 1U;
+        (void)strncpy(page.next_cursor, "0", sizeof(page.next_cursor) - 1U);
+        check((axk_ddcp_manifest_iter_advance(&it, &page) == AXK_OK) &&
+              (strcmp(axk_ddcp_manifest_iter_cursor(&it), "0") == 0) && (it.pages == 1U) && (it.done == 0U),
+              "manifest iter header → 字段页游标");
+        check((axk_ddcp_manifest_iter_advance(&it, &page) == AXK_ERROR) && (it.done == 1U),
+              "manifest iter 重复游标应拒绝（防死循环）");
+        check((axk_ddcp_manifest_iter_init(&it) == AXK_OK) && (axk_ddcp_manifest_iter_advance(&it, &page) == AXK_OK) &&
+              (axk_ddcp_manifest_iter_cursor(&it) != NULL), "manifest iter 第二次初始化");
+        page.has_next = 0U;
+        (void)strncpy(page.next_cursor, "", sizeof(page.next_cursor) - 1U);
+        check((axk_ddcp_manifest_iter_advance(&it, &page) == AXK_OK) && (it.done == 1U) &&
+              (axk_ddcp_manifest_iter_cursor(&it) == NULL), "manifest iter 末页 done");
+
+        /* 最坏合法字段页：所有字符串取上限（name/unit/options 取全引号最坏转义），
+         * nextCursor 取 8 个引号；必须仍 ≤512 B。 */
+        (void)memset(f, 0, sizeof(f[0]));
+        for (i = 0U; i < (uint32_t)AXK_DDCP_MANIFEST_KEY_MAX; i++) f[0].key[i] = 'k';
+        for (i = 0U; i < (uint32_t)AXK_DDCP_MANIFEST_NAME_MAX; i++) f[0].name[i] = '"';
+        for (i = 0U; i < (uint32_t)AXK_DDCP_MANIFEST_PLATFORM_MAX; i++) f[0].platform[i] = 'p';
+        for (i = 0U; i < (uint32_t)AXK_DDCP_MANIFEST_DEVICE_CLASS_MAX; i++) f[0].device_class[i] = 'd';
+        for (i = 0U; i < (uint32_t)AXK_DDCP_UNIT_MAX; i++) f[0].unit_of_measurement[i] = '"';
+        for (i = 0U; i < (uint32_t)AXK_DDCP_MANIFEST_SCALE_MAX; i++) f[0].scale[i] = '1';
+        for (i = 0U; i < (uint32_t)AXK_DDCP_MANIFEST_OPTIONS_MAX; i++) {
+            uint32_t j;
+            for (j = 0U; j < (uint32_t)AXK_DDCP_MANIFEST_OPTION_MAX; j++) f[0].options[i][j] = '"';
+        }
+        f[0].options_count = (uint8_t)AXK_DDCP_MANIFEST_OPTIONS_MAX;
+        f[0].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING;
+        f[0].has_precision = 1U;
+        f[0].precision = (uint8_t)AXK_DDCP_MANIFEST_PRECISION_MAX;
+        f[0].has_summary = 1U;
+        f[0].summary = 0U;
+        f[0].cap = 255U;
+        f[0].arg = -32768;
+        (void)memset(cur, '"', AXK_DDCP_CURSOR_MAX);
+        cur[AXK_DDCP_CURSOR_MAX] = '\0';
+        check(axk_ddcp_manifest_field_valid(&f[0]) != 0, "manifest 最坏合法字段校验通过");
+        check((axk_ddcp_build_manifest_fields(big, (uint32_t)sizeof(big), 65535U, &f[0], 1U, cur, &blen) ==
+               AXK_OK) && (blen <= (uint32_t)AXK_DDCP_LINE_MAX),
+              "manifest 最坏合法字段页 + 8 引号游标 ≤512 B");
+        (void)memset(out, 0, sizeof(out));
+        check((axk_ddcp_parse_manifest_page(big, blen, out, 1U, &page) == AXK_OK) && (page.count == 1U) &&
+              (strcmp(out[0].scale, f[0].scale) == 0) && (out[0].options_count == 4U) &&
+              (strcmp(out[0].options[0], f[0].options[0]) == 0) && (out[0].arg == -32768),
+              "manifest 最坏页可往返解析");
+        check((axk_ddcp_build_manifest_fields(big, (uint32_t)sizeof(big), 7U, &f[0], 0U, NULL, &blen) ==
+               AXK_ERROR), "manifest fields 页 n=0 应拒绝");
+    }
+
     if (s_axk_fail_cnt != 0) {
         (void)printf("[ddcp] %d 项失败\r\n", s_axk_fail_cnt);
         return s_axk_fail_cnt;

@@ -452,6 +452,184 @@ int32_t axk_ddcp_cjson_tools(char *out, uint32_t cap, const cJSON *req, const ax
 }
 
 /**
+ * @brief 用 cJSON 组装 manifest header 页（v1.6.3）
+ */
+int32_t axk_ddcp_cjson_manifest_header(char *out, uint32_t cap, const cJSON *req,
+                                       const char *card, const char *title,
+                                       const char *next_cursor, uint32_t *out_len)
+{
+    cJSON   *root;
+    cJSON   *result;
+    uint16_t id = 0U;
+    int32_t  rc;
+
+    if ((out == NULL) || (cap == 0U) || (req == NULL) || (out_len == NULL)) {
+        return AXK_ERROR;
+    }
+    if (axk_ddcp_manifest_header_valid(card, title) == 0) {
+        return AXK_ERROR;
+    }
+    if ((next_cursor != NULL) && (next_cursor[0] != '\0') && (axk_ddcp_cjson_cursor_ok(next_cursor) == 0)) {
+        return AXK_ERROR;
+    }
+    if (axk_ddcp_cjson_get_id(req, &id) != AXK_OK) {
+        return AXK_ERROR;
+    }
+
+    root = cJSON_CreateObject();
+    if (root == NULL) {
+        return AXK_ERROR;
+    }
+    (void)cJSON_AddStringToObject(root, "jsonrpc", "2.0");
+    (void)cJSON_AddNumberToObject(root, "id", (double)id);
+    result = cJSON_AddObjectToObject(root, "result");
+    if (result != NULL) {
+        if ((card != NULL) && (card[0] != '\0')) {
+            (void)cJSON_AddStringToObject(result, "card", card);
+        }
+        if ((title != NULL) && (title[0] != '\0')) {
+            (void)cJSON_AddStringToObject(result, "title", title);
+        }
+        if ((next_cursor != NULL) && (next_cursor[0] != '\0')) {
+            (void)cJSON_AddStringToObject(result, "nextCursor", next_cursor);
+        }
+    }
+    rc = axk_ddcp_cjson_dump(root, out, cap, out_len);
+    if ((rc == AXK_OK) && (*out_len > (uint32_t)AXK_DDCP_LINE_MAX)) {
+        rc = AXK_ERROR;
+    }
+    cJSON_Delete(root);
+    return rc;
+}
+
+/**
+ * @brief 用 cJSON 组装 manifest fields 页（v1.6.3）
+ */
+int32_t axk_ddcp_cjson_manifest_fields(char *out, uint32_t cap, const cJSON *req,
+                                       const axk_ddcp_manifest_field_t *fields, uint32_t n,
+                                       const char *next_cursor, uint32_t *out_len)
+{
+    cJSON   *root;
+    cJSON   *result;
+    cJSON   *arr;
+    uint16_t id = 0U;
+    uint32_t i;
+    int32_t  rc;
+
+    if ((out == NULL) || (cap == 0U) || (req == NULL) || (fields == NULL) || (out_len == NULL)) {
+        return AXK_ERROR;
+    }
+    if ((n == 0U) || (n > (uint32_t)AXK_DDCP_MANIFEST_FIELDS_MAX)) {
+        return AXK_ERROR;
+    }
+    for (i = 0U; i < n; i++) {
+        if (axk_ddcp_manifest_field_valid(&fields[i]) == 0) {
+            return AXK_ERROR;
+        }
+    }
+    if ((next_cursor != NULL) && (next_cursor[0] != '\0') && (axk_ddcp_cjson_cursor_ok(next_cursor) == 0)) {
+        return AXK_ERROR;
+    }
+    if (axk_ddcp_cjson_get_id(req, &id) != AXK_OK) {
+        return AXK_ERROR;
+    }
+
+    root = cJSON_CreateObject();
+    if (root == NULL) {
+        return AXK_ERROR;
+    }
+    (void)cJSON_AddStringToObject(root, "jsonrpc", "2.0");
+    (void)cJSON_AddNumberToObject(root, "id", (double)id);
+    result = cJSON_AddObjectToObject(root, "result");
+    arr = (result != NULL) ? cJSON_AddArrayToObject(result, "fields") : NULL;
+    if ((result != NULL) && (arr == NULL)) {
+        cJSON_Delete(root);
+        return AXK_ERROR;
+    }
+
+    for (i = 0U; (arr != NULL) && (i < n); i++) {
+        const axk_ddcp_manifest_field_t *f = &fields[i];
+        cJSON *item = cJSON_CreateObject();
+        uint32_t j;
+
+        if (item == NULL) {
+            cJSON_Delete(root);
+            return AXK_ERROR;
+        }
+        (void)cJSON_AddStringToObject(item, "key", f->key);
+        if (f->name[0] != '\0') {
+            (void)cJSON_AddStringToObject(item, "name", f->name);
+        }
+        if (f->platform[0] != '\0') {
+            (void)cJSON_AddStringToObject(item, "platform", f->platform);
+        }
+        if (f->device_class[0] != '\0') {
+            (void)cJSON_AddStringToObject(item, "device_class", f->device_class);
+        }
+        if (f->unit_of_measurement[0] != '\0') {
+            (void)cJSON_AddStringToObject(item, "unit_of_measurement", f->unit_of_measurement);
+        }
+        if (f->state_class != 0U) {
+            const char *sc = axk_ddcp_manifest_state_class_name(f->state_class);
+
+            if (sc != NULL) {
+                (void)cJSON_AddStringToObject(item, "state_class", sc);
+            }
+        }
+        if (f->has_precision != 0U) {
+            (void)cJSON_AddNumberToObject(item, "suggested_display_precision", (double)f->precision);
+        }
+        if (f->has_summary != 0U) {
+            (void)cJSON_AddBoolToObject(item, "summary", (f->summary != 0U) ? 1 : 0);
+        }
+        (void)cJSON_AddNumberToObject(item, "cap", (double)f->cap);
+        (void)cJSON_AddNumberToObject(item, "arg", (double)f->arg);
+        if (f->scale[0] != '\0') {
+            cJSON *raw = cJSON_CreateRaw(f->scale);
+
+            if (raw == NULL) {
+                cJSON_Delete(item);
+                cJSON_Delete(root);
+                return AXK_ERROR;
+            }
+            cJSON_AddItemToObject(item, "scale", raw);
+        }
+        if (f->options_count != 0U) {
+            cJSON *opts = cJSON_CreateArray();
+
+            if (opts == NULL) {
+                cJSON_Delete(item);
+                cJSON_Delete(root);
+                return AXK_ERROR;
+            }
+            for (j = 0U; j < (uint32_t)f->options_count; j++) {
+                cJSON *opt = cJSON_CreateString(f->options[j]);
+
+                if (opt == NULL) {
+                    cJSON_Delete(opts);
+                    cJSON_Delete(item);
+                    cJSON_Delete(root);
+                    return AXK_ERROR;
+                }
+                cJSON_AddItemToArray(opts, opt);
+            }
+            cJSON_AddItemToObject(item, "options", opts);
+        }
+        cJSON_AddItemToArray(arr, item);
+    }
+
+    if ((result != NULL) && (next_cursor != NULL) && (next_cursor[0] != '\0')) {
+        (void)cJSON_AddStringToObject(result, "nextCursor", next_cursor);
+    }
+    rc = axk_ddcp_cjson_dump(root, out, cap, out_len);
+    if ((rc == AXK_OK) && (*out_len > (uint32_t)AXK_DDCP_LINE_MAX)) {
+        rc = AXK_ERROR;
+    }
+    cJSON_Delete(root);
+    return rc;
+}
+
+/**
  * @brief 用 cJSON 组装 ping 应答
  */
 int32_t axk_ddcp_cjson_pong(char *out, uint32_t cap, const cJSON *req, uint32_t *out_len)

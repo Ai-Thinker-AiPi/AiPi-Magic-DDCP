@@ -695,6 +695,151 @@ int main(void)
         }
     }
 
+    /* 14. v1.6.3 插件级展示 manifest：无 manifest 回 -32601；header → fields 分页 → done */
+    {
+        axk_ddcp_plugin_t         mp;
+        axk_ddcp_manifest_t       man;
+        axk_ddcp_manifest_field_t out[AXK_DDCP_MANIFEST_FIELDS_MAX];
+        axk_ddcp_manifest_field_t all[AXK_DDCP_MANIFEST_FIELDS_MAX];
+        axk_ddcp_manifest_page_t  page;
+        axk_ddcp_manifest_iter_t  it;
+        char                      req[512];
+        uint32_t                  rlen = 0U;
+        uint32_t                  total = 0U;
+        uint32_t                  pages = 0U;
+        uint32_t                  i;
+        int                       stop = 0;
+
+        check(axk_ddcp_plugin_init(&mp, s_caps, 5U, capture_write, NULL, "aipi-aht20", "0.1.0") == AXK_OK,
+              "manifest 测试插件初始化");
+        check(axk_ddcp_build_manifest_request(req, (uint32_t)sizeof(req), 500U, NULL, &rlen) == AXK_OK,
+              "manifest/get 首页请求");
+        reset_capture();
+        send_line_to(&mp, req);
+        check((s_out_cnt == 1U) && (strstr(s_out[0], "\"error\"") != NULL) &&
+              (strstr(s_out[0], "-32601") != NULL),
+              "未配置 manifest 的新/旧插件对 manifest/get 回 -32601（主机走 generic）");
+
+        (void)memset(&man, 0, sizeof(man));
+        check(axk_ddcp_plugin_set_manifest(&mp, &man) == AXK_ERROR, "field_cnt=0 的 manifest 应拒绝");
+        man.field_cnt = (uint32_t)AXK_DDCP_MANIFEST_FIELDS_MAX + 1U;
+        check(axk_ddcp_plugin_set_manifest(&mp, &man) == AXK_ERROR, "field_cnt 超限的 manifest 应拒绝");
+
+        (void)memset(&man, 0, sizeof(man));
+        (void)strncpy(man.card, "sensor", sizeof(man.card) - 1U);
+        (void)strncpy(man.title, "温湿度", sizeof(man.title) - 1U);
+        man.field_cnt = (uint32_t)AXK_DDCP_MANIFEST_FIELDS_MAX;
+        for (i = 0U; i < man.field_cnt; i++) {
+            axk_ddcp_manifest_field_t *mf = &man.fields[i];
+
+            (void)snprintf(mf->key, sizeof(mf->key), "F%u", (unsigned)(i + 1U));
+            (void)snprintf(mf->name, sizeof(mf->name), "Field name %u padding", (unsigned)(i + 1U));
+            (void)strncpy(mf->platform, "sensor", sizeof(mf->platform) - 1U);
+            mf->cap = (uint8_t)((i < 4U) ? 1U : 2U);
+            mf->arg = (int16_t)((i < 4U) ? i : (i - 4U));
+        }
+        (void)strncpy(man.fields[0].name, "温度", sizeof(man.fields[0].name) - 1U);
+        (void)strncpy(man.fields[0].device_class, "temperature", sizeof(man.fields[0].device_class) - 1U);
+        (void)strncpy(man.fields[0].unit_of_measurement, "\xC2\xB0" "C",
+                      sizeof(man.fields[0].unit_of_measurement) - 1U);
+        (void)strncpy(man.fields[0].scale, "0.01", sizeof(man.fields[0].scale) - 1U);
+        man.fields[0].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT;
+        man.fields[0].has_precision = 1U;
+        man.fields[0].precision = 1U;
+        (void)strncpy(man.fields[1].name, "湿度", sizeof(man.fields[1].name) - 1U);
+        (void)strncpy(man.fields[1].device_class, "humidity", sizeof(man.fields[1].device_class) - 1U);
+        (void)strncpy(man.fields[1].unit_of_measurement, "%", sizeof(man.fields[1].unit_of_measurement) - 1U);
+        (void)strncpy(man.fields[1].scale, "0.01", sizeof(man.fields[1].scale) - 1U);
+        man.fields[1].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT;
+        man.fields[1].has_precision = 1U;
+        man.fields[1].precision = 1U;
+        (void)strncpy(man.fields[2].name, "状态", sizeof(man.fields[2].name) - 1U);
+        (void)strncpy(man.fields[3].platform, "select", sizeof(man.fields[3].platform) - 1U);
+        (void)strncpy(man.fields[3].device_class, "enum", sizeof(man.fields[3].device_class) - 1U);
+        (void)strncpy(man.fields[3].options[0], "off", sizeof(man.fields[3].options[0]) - 1U);
+        (void)strncpy(man.fields[3].options[1], "on", sizeof(man.fields[3].options[1]) - 1U);
+        (void)strncpy(man.fields[3].options[2], "auto", sizeof(man.fields[3].options[2]) - 1U);
+        man.fields[3].options_count = 3U;
+        man.fields[3].has_summary = 1U;
+        man.fields[3].summary = 0U;
+        man.fields[4].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL;
+        man.fields[4].has_precision = 1U;
+        man.fields[4].precision = 0U;
+        (void)strncpy(man.fields[4].scale, "1", sizeof(man.fields[4].scale) - 1U);
+        man.fields[5].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING;
+        (void)strncpy(man.fields[5].scale, "0.001", sizeof(man.fields[5].scale) - 1U);
+        (void)strncpy(man.fields[6].device_class, "current", sizeof(man.fields[6].device_class) - 1U);
+        (void)strncpy(man.fields[6].unit_of_measurement, "mA", sizeof(man.fields[6].unit_of_measurement) - 1U);
+        (void)strncpy(man.fields[7].name, "a\"b\\c中文", sizeof(man.fields[7].name) - 1U);
+        for (i = 0U; i < man.field_cnt; i++) {
+            check(axk_ddcp_manifest_field_valid(&man.fields[i]) != 0, "manifest 测试字段应合法");
+        }
+        check(axk_ddcp_plugin_set_manifest(&mp, &man) == AXK_OK, "设置 manifest 成功");
+
+        check((axk_ddcp_manifest_iter_init(&it) == AXK_OK) && (axk_ddcp_manifest_iter_cursor(&it) == NULL),
+              "manifest iter 初始化");
+        while (stop == 0) {
+            const char *c = axk_ddcp_manifest_iter_cursor(&it);
+
+            check(axk_ddcp_build_manifest_request(req, (uint32_t)sizeof(req),
+                                                  (uint16_t)(600U + pages), c, &rlen) == AXK_OK,
+                  "manifest 请求组装（header/fields）");
+            reset_capture();
+            send_line_to(&mp, req);
+            check(s_out_cnt == 1U, "manifest 每页应回一条");
+            if (s_out_cnt != 1U) {
+                break;
+            }
+            check(strlen(s_out[0]) <= (size_t)AXK_DDCP_LINE_MAX, "manifest 应答 ≤512 B");
+            (void)memset(out, 0, sizeof(out));
+            check(axk_ddcp_parse_manifest_page(s_out[0], (uint32_t)strlen(s_out[0]),
+                                               out, AXK_DDCP_MANIFEST_FIELDS_MAX, &page) == AXK_OK,
+                  "manifest 插件应答可解析");
+            check((page.bad_fields == 0U) && (page.meta_invalid == 0U) && (page.overflow == 0U),
+                  "manifest 插件输出无坏字段/非法属性");
+            if (c == NULL) {
+                check((page.has_card == 1U) && (strcmp(page.card, "sensor") == 0) &&
+                      (page.has_title == 1U) && (strcmp(page.title, "温湿度") == 0) &&
+                      (page.count == 0U) && (page.has_next == 1U) &&
+                      (strcmp(page.next_cursor, "0") == 0),
+                      "manifest header 页（card/title/nextCursor=0）");
+            } else {
+                check((page.has_fields == 1U) && (page.count > 0U), "manifest fields 页带字段");
+                check(total + page.count <= man.field_cnt, "manifest 字段累计不超上限");
+                if (total + page.count <= man.field_cnt) {
+                    uint32_t j;
+                    for (j = 0U; j < page.count; j++) {
+                        all[total + j] = out[j];
+                    }
+                    total += page.count;
+                }
+            }
+            if (axk_ddcp_manifest_iter_advance(&it, &page) != AXK_OK) {
+                check(0, "manifest iter 推进失败");
+                break;
+            }
+            pages++;
+            if ((it.done != 0U) || (pages > (uint32_t)AXK_DDCP_MANIFEST_PAGES_MAX)) {
+                stop = 1;
+            }
+        }
+        check((pages >= 3U) && (pages <= (uint32_t)AXK_DDCP_MANIFEST_PAGES_MAX),
+              "manifest 共 header + 多页 fields（8 字段）");
+        check((it.done == 1U) && (total == man.field_cnt) && (memcmp(all, man.fields, sizeof(man.fields)) == 0),
+              "manifest 8 字段跨页往返逐字段一致");
+
+        check(axk_ddcp_build_manifest_request(req, (uint32_t)sizeof(req), 700U, "9", &rlen) == AXK_OK,
+              "manifest 非法游标请求（格式合法但越界）");
+        reset_capture();
+        send_line_to(&mp, req);
+        check((s_out_cnt == 1U) && (strstr(s_out[0], "-32602") != NULL),
+              "manifest 越界游标应回 -32602 invalid cursor");
+        check(axk_ddcp_plugin_set_manifest(&mp, NULL) == AXK_OK, "清除 manifest 成功");
+        reset_capture();
+        send_line_to(&mp, req);     /* req 仍为上方 manifest 请求；清除后应按无 manifest 处理 */
+        check((s_out_cnt == 1U) && (strstr(s_out[0], "-32601") != NULL), "清除 manifest 后回 -32601");
+    }
+
     if (s_fail == 0) {
         (void)printf("[PASS] plugin: 全部用例通过（与设备侧解析器回环；含 v1.6.x 元数据/分页）\n");
         return 0;

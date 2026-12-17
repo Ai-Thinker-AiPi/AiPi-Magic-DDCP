@@ -88,6 +88,7 @@ typedef struct axk_ddcp_plugin {
     uint32_t                      errors;      /**< 应答失败/坏行数 */
     uint32_t                      events;      /**< 已发事件数 */
     uint8_t                       initialized; /**< 收到 notifications/initialized */
+    const axk_ddcp_manifest_t    *manifest;    /**< v1.6.3 插件级展示 manifest；NULL = 不提供（对 manifest/get 回 -32601） */
 } axk_ddcp_plugin_t;
 
 /**
@@ -105,6 +106,17 @@ typedef struct axk_ddcp_plugin {
 int32_t axk_ddcp_plugin_init(axk_ddcp_plugin_t *p, const axk_ddcp_plugin_cap_t *caps, uint32_t cap_cnt,
                              axk_ddcp_plugin_write_fn write, void *write_ctx,
                              const char *server_name, const char *server_ver);
+
+/**
+ * @brief 设置/清除插件级展示 manifest（可选；v1.6.3）
+ *
+ * @param[in,out] p        实例（须已 init），不可为空
+ * @param[in]     manifest manifest 声明（调用方静态存储，须比 p 活得久）；NULL = 清除/不提供
+ * @return        int32_t  AXK_OK 成功；AXK_ERROR 参数为空或 field_cnt 非法
+ * @note 只保存指针，不复制；必须在 init 之后调用（init 会清零）。
+ *       声明是否合法由响应的 builder 校验（非法时不会发出畸形 manifest；见 reply_manifest）。
+ */
+int32_t axk_ddcp_plugin_set_manifest(axk_ddcp_plugin_t *p, const axk_ddcp_manifest_t *manifest);
 
 /**
  * @brief 喂入收到的字节（接收任务里调用）

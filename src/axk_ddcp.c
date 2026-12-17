@@ -133,6 +133,118 @@ static int32_t axk_ddcp_meta_text_ok(const char *s, uint32_t len)
     return 1;
 }
 
+/**
+ * @brief 校验 manifest 标识符：字母/数字/_/-/.，1..max 字节
+ *
+ * @param[in] s   字节
+ * @param[in] len 字节数
+ * @param[in] max 最大字节数（<=0 视为非法）
+ * @return    int 1 合法，0 非法
+ */
+static int32_t axk_ddcp_manifest_ident_ok(const char *s, uint32_t len, uint32_t max)
+{
+    uint32_t i;
+
+    if ((s == NULL) || (len == 0U) || (len > max)) {
+        return 0;
+    }
+    for (i = 0U; i < len; i++) {
+        char c = s[i];
+
+        if (((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) ||
+            ((c >= '0') && (c <= '9')) || (c == '_') || (c == '-') || (c == '.')) {
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+/**
+ * @brief 校验 manifest scale 是否为合法 JSON number token（1..AXK_DDCP_MANIFEST_SCALE_MAX 字节）
+ *
+ * @param[in] s NUL 结尾字符串，可为空
+ * @return    int 1 合法，0 非法
+ */
+static int32_t axk_ddcp_manifest_scale_ok(const char *s)
+{
+    uint32_t i = 0U;
+    uint32_t n = 0U;
+
+    if (s == NULL) {
+        return 0;
+    }
+    while (s[n] != '\0') {
+        n++;
+        if (n > (uint32_t)AXK_DDCP_MANIFEST_SCALE_MAX) {
+            return 0;
+        }
+    }
+    if (n == 0U) {
+        return 0;
+    }
+    if (s[i] == '-') {
+        i++;
+        if (i >= n) {
+            return 0;
+        }
+    }
+    if (s[i] == '0') {
+        i++;
+        if ((i < n) && (axk_ddcp_is_digit(s[i]) != 0)) {
+            return 0;       /* 前导零 */
+        }
+    } else if ((s[i] >= '1') && (s[i] <= '9')) {
+        while ((i < n) && (axk_ddcp_is_digit(s[i]) != 0)) {
+            i++;
+        }
+    } else {
+        return 0;
+    }
+    if ((i < n) && (s[i] == '.')) {
+        i++;
+        if ((i >= n) || (axk_ddcp_is_digit(s[i]) == 0)) {
+            return 0;
+        }
+        while ((i < n) && (axk_ddcp_is_digit(s[i]) != 0)) {
+            i++;
+        }
+    }
+    if ((i < n) && ((s[i] == 'e') || (s[i] == 'E'))) {
+        i++;
+        if ((i < n) && ((s[i] == '+') || (s[i] == '-'))) {
+            i++;
+        }
+        if ((i >= n) || (axk_ddcp_is_digit(s[i]) == 0)) {
+            return 0;
+        }
+        while ((i < n) && (axk_ddcp_is_digit(s[i]) != 0)) {
+            i++;
+        }
+    }
+    return (i == n) ? 1 : 0;
+}
+
+/**
+ * @brief manifest state_class 枚举 → 线上字符串（HA 词汇；0 = 未知/未声明）
+ *
+ * @param[in] state_class 取值
+ * @return    const char *字符串；未知返回 NULL
+ */
+const char *axk_ddcp_manifest_state_class_name(uint8_t state_class)
+{
+    switch (state_class) {
+    case AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT:
+        return "measurement";
+    case AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL:
+        return "total";
+    case AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING:
+        return "total_increasing";
+    default:
+        return NULL;
+    }
+}
+
 /** @brief tools/list 的 kind 枚举名（下标 = AXK_DDCP_TOOL_KIND_* 0..4） */
 static const char *const axk_ddcp_tool_kind_names[] = {
     "sensor", "actuator", "interaction", "control", "compute"
@@ -480,6 +592,39 @@ static int32_t axk_ddcp_json_number_skip(axk_ddcp_json_t *j)
     }
 
     return AXK_OK;
+}
+
+/**
+ * @brief 校验并捕获一个完整 JSON 数字的原始 token（如 "0.01" / "1e-3"）
+ *
+ * @param[in,out] j       扫描游标，不可为空
+ * @param[out]    out     捕获缓冲，可为空（只看长度）
+ * @param[in]     cap     缓冲容量（含结尾零）
+ * @param[out]    out_len 原始 token 字节数（不含结尾零），可为空
+ * @return        int32_t AXK_OK 已捕获；AXK_DDCP_STR_TRUNC 合法但缓冲不足；AXK_ERROR 非法语法
+ * @note 无论 TRUNC 与否，成功校验后 j 都会前进到 token 之后。
+ */
+static int32_t axk_ddcp_json_number_capture(axk_ddcp_json_t *j, char *out, uint32_t cap, uint32_t *out_len)
+{
+    const char *start = j->p;
+    uint32_t    len;
+
+    if (axk_ddcp_json_number_skip(j) != AXK_OK) {
+        return AXK_ERROR;
+    }
+    len = (uint32_t)(j->p - start);
+    if (out_len != NULL) {
+        *out_len = len;
+    }
+    if ((out == NULL) || (cap == 0U)) {
+        return AXK_DDCP_STR_TRUNC;
+    }
+    if (len >= cap) {
+        return AXK_DDCP_STR_TRUNC;
+    }
+    (void)memcpy(out, start, len);
+    out[len] = '\0';
+    return AXK_DDCP_STR_OK;
 }
 
 /**
@@ -1775,6 +1920,595 @@ int32_t axk_ddcp_parse_tools(const char *line, uint32_t len, axk_ddcp_tool_t *ou
 }
 
 /* ------------------------------------------------------------------------- */
+/* 插件级展示 manifest（manifest/get；v1.6.3）                                */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * @brief 读取 manifest 文本/标识符属性（失败时只清空输出，不失败整页）
+ *
+ * @param[in,out] j       扫描游标，不可为空
+ * @param[out]    out     输出缓冲（容量至少 max+1），不可为空
+ * @param[in]     max     允许的最大解码字节数
+ * @param[in]     ident   1 = 只接受 ASCII 标识符；0 = 任意 UTF-8 可打印文本（禁控制字符）
+ * @return        int32_t 1 合法并写入；0 非法但已跳过/已消费值；-1 JSON 语法错误
+ */
+static int32_t axk_ddcp_manifest_read_text(axk_ddcp_json_t *j, char *out, uint32_t max, uint8_t ident)
+{
+    uint32_t len = 0U;
+    int32_t  rc;
+
+    out[0] = '\0';
+    if ((j->p < j->end) && (*j->p == '"')) {
+        rc = axk_ddcp_json_string(j, out, max + 1U, &len);
+        if (rc == AXK_ERROR) {
+            return -1;
+        }
+        if ((rc != AXK_DDCP_STR_OK) || (len > max)) {
+            out[0] = '\0';
+            return 0;
+        }
+        if (ident != 0U) {
+            if (axk_ddcp_manifest_ident_ok(out, len, max) == 0) {
+                out[0] = '\0';
+                return 0;
+            }
+        } else if (axk_ddcp_meta_text_ok(out, len) == 0) {
+            out[0] = '\0';
+            return 0;
+        }
+        return 1;
+    }
+    if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+        return -1;
+    }
+    return 0;
+}
+
+/**
+ * @brief 解析 manifest field 的 options 数组（可有可无；非法只清空并计 meta_invalid）
+ *
+ * @param[in,out] j           扫描游标，不可为空
+ * @param[in,out] f           字段，不可为空
+ * @param[in,out] meta_invalid 非法可选属性计数，不可为空
+ * @return        int32_t     AXK_OK 成功；AXK_ERROR JSON 语法错误
+ */
+static int32_t axk_ddcp_parse_manifest_options(axk_ddcp_json_t *j, axk_ddcp_manifest_field_t *f,
+                                               uint32_t *meta_invalid)
+{
+    uint32_t cnt = 0U;
+    uint8_t  bad = 0U;
+
+    f->options_count = 0U;
+    (void)memset(f->options, 0, sizeof(f->options));
+    if ((j->p >= j->end) || (*j->p != '[')) {
+        if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+            return AXK_ERROR;
+        }
+        (*meta_invalid)++;
+        return AXK_OK;
+    }
+    j->p++;
+    axk_ddcp_skip_ws(j);
+    if ((j->p < j->end) && (*j->p == ']')) {
+        j->p++;
+        return AXK_OK;      /* 空数组 = 无 options */
+    }
+    for (;;) {
+        char     tmp[AXK_DDCP_MANIFEST_OPTION_MAX + 1U];
+        uint32_t len = 0U;
+        int32_t  rc;
+
+        axk_ddcp_skip_ws(j);
+        if ((j->p < j->end) && (*j->p == '"')) {
+            rc = axk_ddcp_json_string(j, tmp, (uint32_t)sizeof(tmp), &len);
+            if (rc == AXK_ERROR) {
+                return AXK_ERROR;
+            }
+            if ((rc != AXK_DDCP_STR_OK) || (len == 0U) || (len > (uint32_t)AXK_DDCP_MANIFEST_OPTION_MAX) ||
+                (axk_ddcp_meta_text_ok(tmp, len) == 0)) {
+                bad = 1U;
+            } else if (cnt >= (uint32_t)AXK_DDCP_MANIFEST_OPTIONS_MAX) {
+                bad = 1U;
+            } else {
+                (void)memcpy(f->options[cnt], tmp, len + 1U);
+                cnt++;
+            }
+        } else {
+            if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                return AXK_ERROR;
+            }
+            bad = 1U;
+        }
+        axk_ddcp_skip_ws(j);
+        if (j->p >= j->end) {
+            return AXK_ERROR;
+        }
+        if (*j->p == ',') {
+            j->p++;
+            continue;
+        }
+        if (*j->p != ']') {
+            return AXK_ERROR;
+        }
+        j->p++;
+        break;
+    }
+    if (bad != 0U) {
+        f->options_count = 0U;
+        (void)memset(f->options, 0, sizeof(f->options));
+        (*meta_invalid)++;
+    } else {
+        f->options_count = (uint8_t)cnt;
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief 解析一个 manifest field 对象（未知键跳过；可选属性坏值只置未知/缺省）
+ *
+ * @param[in,out] j           扫描游标，不可为空
+ * @param[out]    f           字段，不可为空；进入时清零
+ * @param[out]    valid       1 = key 与 cap 合法；0 = 应丢弃该字段，不可为空
+ * @param[in,out] meta_invalid 可选属性非法计数，不可为空
+ * @return        int32_t     AXK_OK；AXK_ERROR JSON 语法错误
+ */
+static int32_t axk_ddcp_parse_manifest_field(axk_ddcp_json_t *j, axk_ddcp_manifest_field_t *f,
+                                             uint8_t *valid, uint32_t *meta_invalid)
+{
+    axk_ddcp_iter_t it;
+    char            key[40];
+    uint32_t        key_len = 0U;
+    uint8_t         done = 0U;
+    uint8_t         has_cap = 0U;
+
+    (void)memset(f, 0, sizeof(*f));
+    *valid = 0U;
+    if ((j->p >= j->end) || (*j->p != '{')) {
+        return AXK_ERROR;
+    }
+    j->p++;
+    it.first = 1U;
+
+    for (;;) {
+        int32_t rc = axk_ddcp_iter_next(j, &it, key, (uint32_t)sizeof(key), &key_len, &done);
+
+        if (rc == AXK_ERROR) {
+            return AXK_ERROR;
+        }
+        if (done != 0U) {
+            break;
+        }
+        if (rc != AXK_DDCP_STR_OK) {
+            if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                return AXK_ERROR;
+            }
+            continue;
+        }
+
+        if ((key_len == 3U) && (memcmp(key, "key", 3U) == 0)) {
+            int32_t r = axk_ddcp_manifest_read_text(j, f->key, (uint32_t)AXK_DDCP_MANIFEST_KEY_MAX, 1U);
+
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+        } else if ((key_len == 4U) && (memcmp(key, "name", 4U) == 0)) {
+            int32_t r = axk_ddcp_manifest_read_text(j, f->name, (uint32_t)AXK_DDCP_MANIFEST_NAME_MAX, 0U);
+
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+            if (r == 0) {
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 8U) && (memcmp(key, "platform", 8U) == 0)) {
+            int32_t r = axk_ddcp_manifest_read_text(j, f->platform,
+                                                    (uint32_t)AXK_DDCP_MANIFEST_PLATFORM_MAX, 1U);
+
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+            if (r == 0) {
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 12U) && (memcmp(key, "device_class", 12U) == 0)) {
+            int32_t r = axk_ddcp_manifest_read_text(j, f->device_class,
+                                                    (uint32_t)AXK_DDCP_MANIFEST_DEVICE_CLASS_MAX, 1U);
+
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+            if (r == 0) {
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 19U) && (memcmp(key, "unit_of_measurement", 19U) == 0)) {
+            int32_t r = axk_ddcp_manifest_read_text(j, f->unit_of_measurement,
+                                                    (uint32_t)AXK_DDCP_UNIT_MAX, 0U);
+
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+            if (r == 0) {
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 11U) && (memcmp(key, "state_class", 11U) == 0)) {
+            char     sc[24];
+            int32_t  r = axk_ddcp_manifest_read_text(j, sc, (uint32_t)sizeof(sc) - 1U, 1U);
+            uint8_t  v = 0U;
+
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+            if (r == 1) {
+                if (strcmp(sc, "measurement") == 0) {
+                    v = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT;
+                } else if (strcmp(sc, "total") == 0) {
+                    v = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL;
+                } else if (strcmp(sc, "total_increasing") == 0) {
+                    v = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING;
+                }
+            }
+            f->state_class = v;
+            if (v == 0U) {
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 27U) && (memcmp(key, "suggested_display_precision", 27U) == 0)) {
+            int32_t v = 0;
+            const char *save = j->p;
+
+            if (axk_ddcp_json_int(j, &v) == AXK_OK) {
+                if ((v >= 0) && (v <= (int32_t)AXK_DDCP_MANIFEST_PRECISION_MAX)) {
+                    f->has_precision = 1U;
+                    f->precision = (uint8_t)v;
+                } else {
+                    f->has_precision = 0U;
+                    f->precision = 0U;
+                    (*meta_invalid)++;
+                }
+            } else {
+                j->p = save;
+                if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+                f->has_precision = 0U;
+                f->precision = 0U;
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 7U) && (memcmp(key, "summary", 7U) == 0)) {
+            uint8_t b = 0U;
+            const char *save = j->p;
+
+            if (axk_ddcp_json_bool(j, &b) == AXK_OK) {
+                f->has_summary = 1U;
+                f->summary = (b != 0U) ? 1U : 0U;
+            } else {
+                j->p = save;
+                if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+                f->has_summary = 0U;
+                f->summary = 0U;
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 3U) && (memcmp(key, "cap", 3U) == 0)) {
+            int32_t v = 0;
+            const char *save = j->p;
+
+            has_cap = 0U;
+            f->cap = 0U;
+            if (axk_ddcp_json_int(j, &v) == AXK_OK) {
+                if ((v >= 0) && (v <= 255)) {
+                    f->cap = (uint8_t)v;
+                    has_cap = 1U;
+                }
+            } else {
+                j->p = save;
+                if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+            }
+        } else if ((key_len == 3U) && (memcmp(key, "arg", 3U) == 0)) {
+            int32_t v = 0;
+            const char *save = j->p;
+
+            if (axk_ddcp_json_int(j, &v) == AXK_OK) {
+                if ((v >= -32768) && (v <= 32767)) {
+                    f->arg = (int16_t)v;
+                } else {
+                    f->arg = 0;
+                    (*meta_invalid)++;
+                }
+            } else {
+                j->p = save;
+                if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+                f->arg = 0;
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 5U) && (memcmp(key, "scale", 5U) == 0)) {
+            f->scale[0] = '\0';
+            if ((j->p < j->end) && ((*j->p == '-') || (axk_ddcp_is_digit(*j->p) != 0))) {
+                uint32_t slen = 0U;
+                int32_t  r = axk_ddcp_json_number_capture(j, f->scale, (uint32_t)sizeof(f->scale), &slen);
+
+                if (r == AXK_ERROR) {
+                    return AXK_ERROR;
+                }
+                if ((r != AXK_DDCP_STR_OK) || (slen > (uint32_t)AXK_DDCP_MANIFEST_SCALE_MAX)) {
+                    f->scale[0] = '\0';
+                    (*meta_invalid)++;
+                }
+            } else {
+                if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+                (*meta_invalid)++;
+            }
+        } else if ((key_len == 7U) && (memcmp(key, "options", 7U) == 0)) {
+            if (axk_ddcp_parse_manifest_options(j, f, meta_invalid) != AXK_OK) {
+                return AXK_ERROR;
+            }
+        } else {
+            if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                return AXK_ERROR;
+            }
+        }
+    }
+
+    if ((f->key[0] != '\0') && (has_cap != 0U)) {
+        *valid = 1U;
+    }
+    return AXK_OK;
+}
+
+/**
+ * @brief 解析 manifest/get 的 result 对象
+ *
+ * @param[in,out] j    扫描游标，不可为空（位于 '{'）
+ * @param[out]    out  字段数组，可为空（max=0）
+ * @param[in]     max  out 容量
+ * @param[out]    page 页摘要，不可为空
+ * @return        int32_t AXK_OK；AXK_ERROR
+ */
+static int32_t axk_ddcp_parse_manifest_result(axk_ddcp_json_t *j, axk_ddcp_manifest_field_t *out,
+                                              uint32_t max, axk_ddcp_manifest_page_t *page)
+{
+    axk_ddcp_iter_t it;
+    char            key[40];
+    uint32_t        key_len = 0U;
+    uint8_t         done = 0U;
+
+    if ((j->p >= j->end) || (*j->p != '{')) {
+        return AXK_ERROR;
+    }
+    j->p++;
+    it.first = 1U;
+
+    for (;;) {
+        int32_t rc = axk_ddcp_iter_next(j, &it, key, (uint32_t)sizeof(key), &key_len, &done);
+
+        if (rc == AXK_ERROR) {
+            return AXK_ERROR;
+        }
+        if (done != 0U) {
+            return AXK_OK;
+        }
+        if (rc != AXK_DDCP_STR_OK) {
+            if (axk_ddcp_json_skip(j, 1U) != AXK_OK) {
+                return AXK_ERROR;
+            }
+            continue;
+        }
+
+        if ((key_len == 4U) && (memcmp(key, "card", 4U) == 0)) {
+            int32_t r = axk_ddcp_manifest_read_text(j, page->card, (uint32_t)AXK_DDCP_MANIFEST_CARD_MAX, 1U);
+
+            page->has_card = 0U;
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+            if (r == 1) {
+                page->has_card = 1U;
+            } else {
+                (*page).meta_invalid++;
+            }
+        } else if ((key_len == 5U) && (memcmp(key, "title", 5U) == 0)) {
+            int32_t r = axk_ddcp_manifest_read_text(j, page->title, (uint32_t)AXK_DDCP_MANIFEST_TITLE_MAX, 0U);
+
+            page->has_title = 0U;
+            if (r < 0) {
+                return AXK_ERROR;
+            }
+            if (r == 1) {
+                page->has_title = 1U;
+            } else {
+                (*page).meta_invalid++;
+            }
+        } else if ((key_len == 6U) && (memcmp(key, "fields", 6U) == 0)) {
+            page->has_fields = 1U;
+            if ((j->p >= j->end) || (*j->p != '[')) {
+                return AXK_ERROR;
+            }
+            j->p++;
+            axk_ddcp_skip_ws(j);
+            if ((j->p < j->end) && (*j->p == ']')) {
+                j->p++;
+            } else {
+                for (;;) {
+                    axk_ddcp_manifest_field_t field;
+                    uint8_t  ok = 0U;
+
+                    axk_ddcp_skip_ws(j);
+                    if (j->p >= j->end) {
+                        return AXK_ERROR;
+                    }
+                    if (*j->p == '{') {
+                        if (axk_ddcp_parse_manifest_field(j, &field, &ok, &page->meta_invalid) != AXK_OK) {
+                            return AXK_ERROR;
+                        }
+                    } else {
+                        if (axk_ddcp_json_skip(j, 2U) != AXK_OK) {
+                            return AXK_ERROR;
+                        }
+                        ok = 0U;
+                    }
+                    if (ok != 0U) {
+                        if (page->count < max) {
+                            (void)memcpy(&out[page->count], &field, sizeof(field));
+                            page->count++;
+                        } else {
+                            page->overflow++;
+                        }
+                    } else {
+                        page->bad_fields++;
+                    }
+                    axk_ddcp_skip_ws(j);
+                    if (j->p >= j->end) {
+                        return AXK_ERROR;
+                    }
+                    if (*j->p == ',') {
+                        j->p++;
+                        continue;
+                    }
+                    if (*j->p != ']') {
+                        return AXK_ERROR;
+                    }
+                    j->p++;
+                    break;
+                }
+            }
+        } else if ((key_len == 10U) && (memcmp(key, "nextCursor", 10U) == 0)) {
+            page->has_next = 0U;
+            page->next_cursor[0] = '\0';
+            if ((j->p < j->end) && (*j->p == 'n')) {
+                if (axk_ddcp_json_skip(j, 1U) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+            } else if (j->p < j->end && (*j->p == '"')) {
+                uint32_t clen = 0U;
+                int32_t  crc = axk_ddcp_json_string(j, page->next_cursor,
+                                                    (uint32_t)sizeof(page->next_cursor), &clen);
+
+                if (crc != AXK_DDCP_STR_OK) {
+                    return AXK_ERROR;
+                }
+                if (clen != 0U) {
+                    if (axk_ddcp_cursor_ok(page->next_cursor, clen) == 0) {
+                        return AXK_ERROR;
+                    }
+                    page->has_next = 1U;
+                }
+            } else {
+                return AXK_ERROR;
+            }
+        } else {
+            if (axk_ddcp_json_skip(j, 1U) != AXK_OK) {
+                return AXK_ERROR;
+            }
+        }
+    }
+}
+
+int32_t axk_ddcp_parse_manifest_page(const char *line, uint32_t len,
+                                     axk_ddcp_manifest_field_t *out, uint32_t max,
+                                     axk_ddcp_manifest_page_t *page)
+{
+    axk_ddcp_json_t j;
+    axk_ddcp_iter_t it;
+    char            key[40];
+    uint32_t        key_len = 0U;
+    uint8_t         done = 0U;
+    uint8_t         saw_result = 0U;
+
+    if ((line == NULL) || (len == 0U) || (len > (uint32_t)AXK_DDCP_LINE_MAX) ||
+        (page == NULL) || ((out == NULL) && (max != 0U))) {
+        return AXK_ERROR;
+    }
+    (void)memset(page, 0, sizeof(*page));
+    j.p = line;
+    j.end = line + len;
+    axk_ddcp_skip_ws(&j);
+    if ((j.p >= j.end) || (*j.p != '{')) {
+        return AXK_ERROR;
+    }
+    j.p++;
+    it.first = 1U;
+
+    for (;;) {
+        int32_t rc = axk_ddcp_iter_next(&j, &it, key, (uint32_t)sizeof(key), &key_len, &done);
+
+        if (rc == AXK_ERROR) {
+            return AXK_ERROR;
+        }
+        if (done != 0U) {
+            break;
+        }
+        if ((rc == AXK_DDCP_STR_OK) && (key_len == 6U) && (memcmp(key, "result", 6U) == 0)) {
+            if (saw_result != 0U) {
+                return AXK_ERROR;
+            }
+            if (axk_ddcp_parse_manifest_result(&j, out, max, page) != AXK_OK) {
+                return AXK_ERROR;
+            }
+            saw_result = 1U;
+        } else if (axk_ddcp_json_skip(&j, 1U) != AXK_OK) {
+            return AXK_ERROR;
+        }
+    }
+    axk_ddcp_skip_ws(&j);
+    if ((j.p != j.end) || (saw_result == 0U)) {
+        return AXK_ERROR;
+    }
+    return AXK_OK;
+}
+
+int32_t axk_ddcp_manifest_iter_init(axk_ddcp_manifest_iter_t *it)
+{
+    if (it == NULL) {
+        return AXK_ERROR;
+    }
+    (void)memset(it, 0, sizeof(*it));
+    return AXK_OK;
+}
+
+const char *axk_ddcp_manifest_iter_cursor(const axk_ddcp_manifest_iter_t *it)
+{
+    if ((it == NULL) || (it->has_cursor == 0U)) {
+        return NULL;
+    }
+    return it->cursor;
+}
+
+int32_t axk_ddcp_manifest_iter_advance(axk_ddcp_manifest_iter_t *it, const axk_ddcp_manifest_page_t *page)
+{
+    if ((it == NULL) || (page == NULL)) {
+        return AXK_ERROR;
+    }
+    if (it->done != 0U) {
+        return AXK_OK;
+    }
+    if (it->pages >= (uint8_t)AXK_DDCP_MANIFEST_PAGES_MAX) {
+        it->done = 1U;
+        return AXK_ERROR;
+    }
+    if (page->has_next == 0U) {
+        it->done = 1U;
+        it->has_cursor = 0U;
+        it->cursor[0] = '\0';
+        it->pages++;
+        return AXK_OK;
+    }
+    if ((it->has_cursor != 0U) && (strcmp(it->cursor, page->next_cursor) == 0)) {
+        it->done = 1U;
+        return AXK_ERROR;       /* 游标不前进：防死循环 */
+    }
+    (void)memcpy(it->cursor, page->next_cursor, sizeof(it->cursor));
+    it->has_cursor = 1U;
+    it->pages++;
+    return AXK_OK;
+}
+
+/* ------------------------------------------------------------------------- */
 /* 工具名与组装                                                               */
 /* ------------------------------------------------------------------------- */
 
@@ -2379,6 +3113,39 @@ int32_t axk_ddcp_build_tools_list_request(char *out, uint32_t cap, uint16_t id, 
 }
 
 /**
+ * @brief 组装 manifest/get 请求（首次无 cursor；后续带 cursor）
+ */
+int32_t axk_ddcp_build_manifest_request(char *out, uint32_t cap, uint16_t id, const char *cursor,
+                                        uint32_t *out_len)
+{
+    uint32_t pos = 0U;
+    uint32_t clen = 0U;
+
+    if ((out == NULL) || (out_len == NULL) || (cap == 0U)) {
+        return AXK_ERROR;
+    }
+    if (cursor != NULL) {
+        clen = (uint32_t)strlen(cursor);
+    }
+    if ((cursor == NULL) || (clen == 0U)) {
+        return axk_ddcp_build_request(out, cap, id, AXK_DDCP_M_MANIFEST_GET, out_len);
+    }
+    if (axk_ddcp_cursor_ok(cursor, clen) == 0) {
+        return AXK_ERROR;
+    }
+    if ((axk_ddcp_put_head(out, cap, &pos, id) != AXK_OK) ||
+        (axk_ddcp_put_lit(out, cap, &pos, ",\"method\":\"manifest/get\",\"params\":{\"cursor\":") != AXK_OK) ||
+        (axk_ddcp_put_str(out, cap, &pos, cursor, clen) != AXK_OK) ||
+        (axk_ddcp_put_lit(out, cap, &pos, "}}") != AXK_OK)) {
+        return AXK_ERROR;
+    }
+
+    out[pos] = '\0';
+    *out_len = pos;
+    return AXK_OK;
+}
+
+/**
  * @brief 组装成功应答（紧凑档）
  *
  * @param[out] out     输出缓冲，不可为空
@@ -2470,6 +3237,106 @@ static int32_t axk_ddcp_bounded_len(const char *s, uint32_t size, uint32_t *len)
         }
     }
     return AXK_ERROR;
+}
+
+/**
+ * @brief 校验 manifest header 声明：card 是 ASCII 标识符；title 是可打印文本（空=不声明）
+ */
+int32_t axk_ddcp_manifest_header_valid(const char *card, const char *title)
+{
+    uint32_t len = 0U;
+
+    if (card != NULL) {
+        if (axk_ddcp_bounded_len(card, (uint32_t)(AXK_DDCP_MANIFEST_CARD_MAX + 1U), &len) != AXK_OK) {
+            return 0;
+        }
+        if ((len != 0U) && (axk_ddcp_manifest_ident_ok(card, len, (uint32_t)AXK_DDCP_MANIFEST_CARD_MAX) == 0)) {
+            return 0;
+        }
+    }
+    if (title != NULL) {
+        if (axk_ddcp_bounded_len(title, (uint32_t)(AXK_DDCP_MANIFEST_TITLE_MAX + 1U), &len) != AXK_OK) {
+            return 0;
+        }
+        if ((len != 0U) && (axk_ddcp_meta_text_ok(title, len) == 0)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/**
+ * @brief 校验 manifest field 声明（两个 builder 共用同一合法性口径）
+ */
+int32_t axk_ddcp_manifest_field_valid(const axk_ddcp_manifest_field_t *field)
+{
+    uint32_t len = 0U;
+    uint32_t i;
+
+    if (field == NULL) {
+        return 0;
+    }
+    if ((axk_ddcp_bounded_len(field->key, (uint32_t)sizeof(field->key), &len) != AXK_OK) ||
+        (axk_ddcp_manifest_ident_ok(field->key, len, (uint32_t)AXK_DDCP_MANIFEST_KEY_MAX) == 0)) {
+        return 0;
+    }
+    if (axk_ddcp_bounded_len(field->name, (uint32_t)sizeof(field->name), &len) != AXK_OK) {
+        return 0;
+    }
+    if ((len > (uint32_t)AXK_DDCP_MANIFEST_NAME_MAX) ||
+        ((len != 0U) && (axk_ddcp_meta_text_ok(field->name, len) == 0))) {
+        return 0;
+    }
+    if (axk_ddcp_bounded_len(field->platform, (uint32_t)sizeof(field->platform), &len) != AXK_OK) {
+        return 0;
+    }
+    if ((len > (uint32_t)AXK_DDCP_MANIFEST_PLATFORM_MAX) ||
+        ((len != 0U) && (axk_ddcp_manifest_ident_ok(field->platform, len,
+                                                    (uint32_t)AXK_DDCP_MANIFEST_PLATFORM_MAX) == 0))) {
+        return 0;
+    }
+    if (axk_ddcp_bounded_len(field->device_class, (uint32_t)sizeof(field->device_class), &len) != AXK_OK) {
+        return 0;
+    }
+    if ((len > (uint32_t)AXK_DDCP_MANIFEST_DEVICE_CLASS_MAX) ||
+        ((len != 0U) && (axk_ddcp_manifest_ident_ok(field->device_class, len,
+                                                    (uint32_t)AXK_DDCP_MANIFEST_DEVICE_CLASS_MAX) == 0))) {
+        return 0;
+    }
+    if (axk_ddcp_bounded_len(field->unit_of_measurement, (uint32_t)sizeof(field->unit_of_measurement), &len) !=
+        AXK_OK) {
+        return 0;
+    }
+    if ((len > (uint32_t)AXK_DDCP_UNIT_MAX) ||
+        ((len != 0U) && (axk_ddcp_meta_text_ok(field->unit_of_measurement, len) == 0))) {
+        return 0;
+    }
+    if (axk_ddcp_bounded_len(field->scale, (uint32_t)sizeof(field->scale), &len) != AXK_OK) {
+        return 0;
+    }
+    if ((len > (uint32_t)AXK_DDCP_MANIFEST_SCALE_MAX) ||
+        ((len != 0U) && (axk_ddcp_manifest_scale_ok(field->scale) == 0))) {
+        return 0;
+    }
+    if (field->state_class > (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING) {
+        return 0;
+    }
+    if ((field->has_precision != 0U) && (field->precision > (uint8_t)AXK_DDCP_MANIFEST_PRECISION_MAX)) {
+        return 0;
+    }
+    if (field->options_count > (uint8_t)AXK_DDCP_MANIFEST_OPTIONS_MAX) {
+        return 0;
+    }
+    for (i = 0U; i < (uint32_t)field->options_count; i++) {
+        if (axk_ddcp_bounded_len(field->options[i], (uint32_t)sizeof(field->options[i]), &len) != AXK_OK) {
+            return 0;
+        }
+        if ((len == 0U) || (len > (uint32_t)AXK_DDCP_MANIFEST_OPTION_MAX) ||
+            (axk_ddcp_meta_text_ok(field->options[i], len) == 0)) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /**
@@ -2625,6 +3492,215 @@ int32_t axk_ddcp_build_tools(char *out, uint32_t cap, uint16_t id, const axk_ddc
                              uint32_t n, uint32_t *out_len)
 {
     return axk_ddcp_build_tools_page(out, cap, id, tools, n, NULL, out_len);
+}
+
+/**
+ * @brief 组装 manifest header 页（result.card/title/nextCursor；不带 fields）
+ */
+int32_t axk_ddcp_build_manifest_header(char *out, uint32_t cap, uint16_t id,
+                                       const char *card, const char *title,
+                                       const char *next_cursor, uint32_t *out_len)
+{
+    uint32_t pos = 0U;
+    uint32_t clen = 0U;
+    uint8_t  first = 1U;
+
+    if ((out == NULL) || (cap == 0U) || (out_len == NULL)) {
+        return AXK_ERROR;
+    }
+    out[0] = '\0';
+    if (axk_ddcp_manifest_header_valid(card, title) == 0) {
+        return AXK_ERROR;
+    }
+    if (next_cursor != NULL) {
+        clen = (uint32_t)strlen(next_cursor);
+        if (clen != 0U) {
+            if (axk_ddcp_cursor_ok(next_cursor, clen) == 0) {
+                return AXK_ERROR;
+            }
+        }
+    }
+    if ((axk_ddcp_put_head(out, cap, &pos, id) != AXK_OK) ||
+        (axk_ddcp_put_lit(out, cap, &pos, ",\"result\":{") != AXK_OK)) {
+        return AXK_ERROR;
+    }
+    if ((card != NULL) && (card[0] != '\0')) {
+        if ((axk_ddcp_put_lit(out, cap, &pos, "\"card\":") != AXK_OK) ||
+            (axk_ddcp_put_str(out, cap, &pos, card, (uint32_t)strlen(card)) != AXK_OK)) {
+            return AXK_ERROR;
+        }
+        first = 0U;
+    }
+    if ((title != NULL) && (title[0] != '\0')) {
+        if ((first == 0U) && (axk_ddcp_put_lit(out, cap, &pos, ",") != AXK_OK)) {
+            return AXK_ERROR;
+        }
+        if ((axk_ddcp_put_lit(out, cap, &pos, "\"title\":") != AXK_OK) ||
+            (axk_ddcp_put_str(out, cap, &pos, title, (uint32_t)strlen(title)) != AXK_OK)) {
+            return AXK_ERROR;
+        }
+        first = 0U;
+    }
+    if (clen != 0U) {
+        if ((first == 0U) && (axk_ddcp_put_lit(out, cap, &pos, ",") != AXK_OK)) {
+            return AXK_ERROR;
+        }
+        if ((axk_ddcp_put_lit(out, cap, &pos, "\"nextCursor\":") != AXK_OK) ||
+            (axk_ddcp_put_str(out, cap, &pos, next_cursor, clen) != AXK_OK)) {
+            return AXK_ERROR;
+        }
+    }
+    if (axk_ddcp_put_lit(out, cap, &pos, "}}") != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (pos > (uint32_t)AXK_DDCP_LINE_MAX) {
+        return AXK_ERROR;
+    }
+    out[pos] = '\0';
+    *out_len = pos;
+    return AXK_OK;
+}
+
+/**
+ * @brief 组装 manifest fields 页（result.fields/nextCursor；不带 card/title）
+ */
+int32_t axk_ddcp_build_manifest_fields(char *out, uint32_t cap, uint16_t id,
+                                       const axk_ddcp_manifest_field_t *fields, uint32_t n,
+                                       const char *next_cursor, uint32_t *out_len)
+{
+    uint32_t pos = 0U;
+    uint32_t clen = 0U;
+    uint32_t i;
+    uint32_t j;
+
+    if ((out == NULL) || (cap == 0U) || (out_len == NULL) || (fields == NULL)) {
+        return AXK_ERROR;
+    }
+    out[0] = '\0';
+    if ((n == 0U) || (n > (uint32_t)AXK_DDCP_MANIFEST_FIELDS_MAX)) {
+        return AXK_ERROR;
+    }
+    for (i = 0U; i < n; i++) {
+        if (axk_ddcp_manifest_field_valid(&fields[i]) == 0) {
+            return AXK_ERROR;
+        }
+    }
+    if (next_cursor != NULL) {
+        clen = (uint32_t)strlen(next_cursor);
+        if ((clen != 0U) && (axk_ddcp_cursor_ok(next_cursor, clen) == 0)) {
+            return AXK_ERROR;
+        }
+    }
+    if ((axk_ddcp_put_head(out, cap, &pos, id) != AXK_OK) ||
+        (axk_ddcp_put_lit(out, cap, &pos, ",\"result\":{\"fields\":[") != AXK_OK)) {
+        return AXK_ERROR;
+    }
+    for (i = 0U; i < n; i++) {
+        const axk_ddcp_manifest_field_t *f = &fields[i];
+
+        if ((i != 0U) && (axk_ddcp_put_lit(out, cap, &pos, ",") != AXK_OK)) {
+            return AXK_ERROR;
+        }
+        if ((axk_ddcp_put_lit(out, cap, &pos, "{\"key\":") != AXK_OK) ||
+            (axk_ddcp_put_str(out, cap, &pos, f->key, (uint32_t)strlen(f->key)) != AXK_OK)) {
+            return AXK_ERROR;
+        }
+        if (f->name[0] != '\0') {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"name\":") != AXK_OK) ||
+                (axk_ddcp_put_str(out, cap, &pos, f->name, (uint32_t)strlen(f->name)) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if (f->platform[0] != '\0') {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"platform\":") != AXK_OK) ||
+                (axk_ddcp_put_str(out, cap, &pos, f->platform, (uint32_t)strlen(f->platform)) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if (f->device_class[0] != '\0') {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"device_class\":") != AXK_OK) ||
+                (axk_ddcp_put_str(out, cap, &pos, f->device_class, (uint32_t)strlen(f->device_class)) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if (f->unit_of_measurement[0] != '\0') {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"unit_of_measurement\":") != AXK_OK) ||
+                (axk_ddcp_put_str(out, cap, &pos, f->unit_of_measurement,
+                                  (uint32_t)strlen(f->unit_of_measurement)) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if (f->state_class != 0U) {
+            const char *sc = axk_ddcp_manifest_state_class_name(f->state_class);
+
+            if ((sc == NULL) || (axk_ddcp_put_lit(out, cap, &pos, ",\"state_class\":") != AXK_OK) ||
+                (axk_ddcp_put_str(out, cap, &pos, sc, (uint32_t)strlen(sc)) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if (f->has_precision != 0U) {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"suggested_display_precision\":") != AXK_OK) ||
+                (axk_ddcp_put_int(out, cap, &pos, (int32_t)f->precision) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if (f->has_summary != 0U) {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"summary\":") != AXK_OK) ||
+                (axk_ddcp_put_lit(out, cap, &pos, (f->summary != 0U) ? "true" : "false") != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if ((axk_ddcp_put_lit(out, cap, &pos, ",\"cap\":") != AXK_OK) ||
+            (axk_ddcp_put_int(out, cap, &pos, (int32_t)f->cap) != AXK_OK) ||
+            (axk_ddcp_put_lit(out, cap, &pos, ",\"arg\":") != AXK_OK) ||
+            (axk_ddcp_put_int(out, cap, &pos, (int32_t)f->arg) != AXK_OK)) {
+            return AXK_ERROR;
+        }
+        if (f->scale[0] != '\0') {
+            if ((axk_ddcp_put_lit(out, cap, &pos, ",\"scale\":") != AXK_OK) ||
+                (axk_ddcp_put_lit(out, cap, &pos, f->scale) != AXK_OK)) {
+                return AXK_ERROR;
+            }
+        }
+        if (f->options_count != 0U) {
+            if (axk_ddcp_put_lit(out, cap, &pos, ",\"options\":[") != AXK_OK) {
+                return AXK_ERROR;
+            }
+            for (j = 0U; j < (uint32_t)f->options_count; j++) {
+                if ((j != 0U) && (axk_ddcp_put_lit(out, cap, &pos, ",") != AXK_OK)) {
+                    return AXK_ERROR;
+                }
+                if (axk_ddcp_put_str(out, cap, &pos, f->options[j],
+                                     (uint32_t)strlen(f->options[j])) != AXK_OK) {
+                    return AXK_ERROR;
+                }
+            }
+            if (axk_ddcp_put_lit(out, cap, &pos, "]") != AXK_OK) {
+                return AXK_ERROR;
+            }
+        }
+        if (axk_ddcp_put_lit(out, cap, &pos, "}") != AXK_OK) {
+            return AXK_ERROR;
+        }
+    }
+    if (axk_ddcp_put_lit(out, cap, &pos, "]") != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (clen != 0U) {
+        if ((axk_ddcp_put_lit(out, cap, &pos, ",\"nextCursor\":") != AXK_OK) ||
+            (axk_ddcp_put_str(out, cap, &pos, next_cursor, clen) != AXK_OK)) {
+            return AXK_ERROR;
+        }
+    }
+    if (axk_ddcp_put_lit(out, cap, &pos, "}}") != AXK_OK) {
+        return AXK_ERROR;
+    }
+    if (pos > (uint32_t)AXK_DDCP_LINE_MAX) {
+        return AXK_ERROR;
+    }
+    out[pos] = '\0';
+    *out_len = pos;
+    return AXK_OK;
 }
 
 /**

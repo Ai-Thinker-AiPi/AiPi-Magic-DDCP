@@ -124,4 +124,20 @@ int32_t axk_ddcp_cjson_pong(char *out, uint32_t cap, const cJSON *req, uint32_t 
 int32_t axk_ddcp_cjson_initialize_result(char *out, uint32_t cap, const cJSON *req, const char *server_name,
                                          const char *server_ver, uint32_t *out_len);
 
+/**
+ * @brief 用 cJSON 组装 manifest header 页（v1.6.3；与零分配后端逐字节一致）
+ * @note 参数/语义同 `axk_ddcp_build_manifest_header()`。
+ */
+int32_t axk_ddcp_cjson_manifest_header(char *out, uint32_t cap, const cJSON *req,
+                                       const char *card, const char *title,
+                                       const char *next_cursor, uint32_t *out_len);
+
+/**
+ * @brief 用 cJSON 组装 manifest fields 页（v1.6.3；与零分配后端逐字节一致）
+ * @note 参数/语义同 `axk_ddcp_build_manifest_fields()`。
+ */
+int32_t axk_ddcp_cjson_manifest_fields(char *out, uint32_t cap, const cJSON *req,
+                                       const axk_ddcp_manifest_field_t *fields, uint32_t n,
+                                       const char *next_cursor, uint32_t *out_len);
+
 #endif /* AXK_DDCP_CJSON_H */

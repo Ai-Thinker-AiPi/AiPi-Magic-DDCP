@@ -348,6 +348,93 @@ int main(void)
         cJSON_Delete(notify);
     }
 
+    /* 8. v1.6.3 manifest：header/fields 两个后端逐字节一致（含 UTF-8/转义/raw number options） */
+    {
+        axk_ddcp_manifest_field_t mf[4];
+        axk_ddcp_manifest_field_t out[4];
+        axk_ddcp_manifest_page_t  page;
+        const char *title = "a\"b\\c温";
+
+        check((axk_ddcp_cjson_manifest_header(a, (uint32_t)sizeof(a), req, "sensor", title, "0", &la) == AXK_OK) &&
+              (axk_ddcp_build_manifest_header(b, (uint32_t)sizeof(b), 7U, "sensor", title, "0", &lb) == AXK_OK) &&
+              (la == lb) && (memcmp(a, b, la) == 0), "manifest header 两后端逐字节一致");
+        check((axk_ddcp_parse_manifest_page(b, lb, out, 0U, &page) == AXK_OK) &&
+              (page.has_card == 1U) && (page.has_title == 1U) && (strcmp(page.title, title) == 0) &&
+              (page.has_next == 1U) && (strcmp(page.next_cursor, "0") == 0), "manifest header 可回读");
+
+        (void)memset(mf, 0, sizeof(mf));
+        (void)strncpy(mf[0].key, "T", sizeof(mf[0].key) - 1U);
+        (void)strncpy(mf[0].name, "温\"度\\x", sizeof(mf[0].name) - 1U);
+        (void)strncpy(mf[0].platform, "sensor", sizeof(mf[0].platform) - 1U);
+        (void)strncpy(mf[0].device_class, "temperature", sizeof(mf[0].device_class) - 1U);
+        (void)strncpy(mf[0].unit_of_measurement, "\xC2\xB0" "C", sizeof(mf[0].unit_of_measurement) - 1U);
+        (void)strncpy(mf[0].scale, "0.01", sizeof(mf[0].scale) - 1U);
+        mf[0].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_MEASUREMENT;
+        mf[0].has_precision = 1U;
+        mf[0].precision = 1U;
+        mf[0].has_summary = 1U;
+        mf[0].summary = 0U;
+        mf[0].cap = 1U;
+        mf[0].arg = 0;
+        (void)strncpy(mf[1].key, "M", sizeof(mf[1].key) - 1U);
+        (void)strncpy(mf[1].name, "模式", sizeof(mf[1].name) - 1U);
+        (void)strncpy(mf[1].platform, "select", sizeof(mf[1].platform) - 1U);
+        (void)strncpy(mf[1].device_class, "enum", sizeof(mf[1].device_class) - 1U);
+        (void)strncpy(mf[1].options[0], "off", sizeof(mf[1].options[0]) - 1U);
+        (void)strncpy(mf[1].options[1], "on", sizeof(mf[1].options[1]) - 1U);
+        (void)strncpy(mf[1].options[2], "auto", sizeof(mf[1].options[2]) - 1U);
+        mf[1].options_count = 3U;
+        mf[1].cap = 2U;
+        mf[1].arg = -3;
+        (void)strncpy(mf[2].key, "Z", sizeof(mf[2].key) - 1U);
+        mf[2].cap = 0U;
+        mf[2].arg = 32767;
+        (void)strncpy(mf[3].key, "Q", sizeof(mf[3].key) - 1U);
+        (void)strncpy(mf[3].name, "a\"b", sizeof(mf[3].name) - 1U);
+        (void)strncpy(mf[3].platform, "sensor", sizeof(mf[3].platform) - 1U);
+        (void)strncpy(mf[3].device_class, "voltage", sizeof(mf[3].device_class) - 1U);
+        (void)strncpy(mf[3].unit_of_measurement, "\"", sizeof(mf[3].unit_of_measurement) - 1U);
+        (void)strncpy(mf[3].scale, "1e-3", sizeof(mf[3].scale) - 1U);
+        mf[3].state_class = (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING;
+        mf[3].has_precision = 1U;
+        mf[3].precision = 0U;
+        mf[3].has_summary = 1U;
+        mf[3].summary = 1U;
+        mf[3].cap = 255U;
+        mf[3].arg = -32768;
+        (void)strncpy(mf[3].options[0], "x\"y", sizeof(mf[3].options[0]) - 1U);
+        (void)strncpy(mf[3].options[1], "z", sizeof(mf[3].options[1]) - 1U);
+        mf[3].options_count = 2U;
+        check((axk_ddcp_manifest_field_valid(&mf[0]) != 0) && (axk_ddcp_manifest_field_valid(&mf[1]) != 0) &&
+              (axk_ddcp_manifest_field_valid(&mf[2]) != 0) && (axk_ddcp_manifest_field_valid(&mf[3]) != 0),
+              "manifest cJSON 测试字段合法");
+        check((axk_ddcp_cjson_manifest_fields(a, (uint32_t)sizeof(a), req, mf, 2U, "c\"d", &la) == AXK_OK) &&
+              (axk_ddcp_build_manifest_fields(b, (uint32_t)sizeof(b), 7U, mf, 2U, "c\"d", &lb) == AXK_OK) &&
+              (la == lb) && (memcmp(a, b, la) == 0), "manifest fields 两后端逐字节一致（第 1 页）");
+        (void)memset(out, 0, sizeof(out));
+        check((axk_ddcp_parse_manifest_page(a, la, out, 4U, &page) == AXK_OK) && (page.count == 2U) &&
+              (page.has_next == 1U) && (strcmp(page.next_cursor, "c\"d") == 0) &&
+              (strcmp(out[0].name, mf[0].name) == 0) && (strcmp(out[0].scale, "0.01") == 0) &&
+              (out[1].options_count == 3U) && (strcmp(out[1].options[2], "auto") == 0),
+              "manifest 第 1 页输出可解析且属性完整");
+        (void)memset(out, 0, sizeof(out));
+        check((axk_ddcp_cjson_manifest_fields(a, (uint32_t)sizeof(a), req, mf + 2, 2U, NULL, &la) == AXK_OK) &&
+              (axk_ddcp_build_manifest_fields(b, (uint32_t)sizeof(b), 7U, mf + 2, 2U, NULL, &lb) == AXK_OK) &&
+              (la == lb) && (memcmp(a, b, la) == 0), "manifest fields 两后端逐字节一致（第 2 页）");
+        check((axk_ddcp_parse_manifest_page(a, la, out, 4U, &page) == AXK_OK) && (page.count == 2U) &&
+              (page.has_next == 0U) && (out[0].arg == 32767) && (out[0].cap == 0U) &&
+              (strcmp(out[1].scale, "1e-3") == 0) &&
+              (out[1].state_class == (uint8_t)AXK_DDCP_MANIFEST_STATE_CLASS_TOTAL_INCREASING) &&
+              (out[1].summary == 1U) && (out[1].options_count == 2U) &&
+              (strcmp(out[1].options[0], "x\"y") == 0), "manifest 第 2 页输出可解析且属性完整");
+        /* 非法字段两边都拒绝（同一 validator 口径） */
+        mf[0].key[1] = ' ';
+        check((axk_ddcp_manifest_field_valid(&mf[0]) == 0) &&
+              (axk_ddcp_cjson_manifest_fields(a, (uint32_t)sizeof(a), req, mf, 1U, NULL, &la) == AXK_ERROR) &&
+              (axk_ddcp_build_manifest_fields(b, (uint32_t)sizeof(b), 7U, mf, 1U, NULL, &lb) == AXK_ERROR),
+              "manifest 非法字段两后端均拒绝");
+    }
+
     cJSON_Delete(req);
 
     if (s_fail == 0) {
