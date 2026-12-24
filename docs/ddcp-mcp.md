@@ -1,6 +1,6 @@
 # DDCP 报文规范（沿用 MCP）
 
-> 状态：**v1.0.0（2026-12-24）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
+> 状态：**v1.0.1-dev（未发布，基于 v1.0.0 发布；2026-12-24）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
 > 本版基线包含：`tools/list` 工具项可选元数据与 `nextCursor` 分页（§4.4）、`serverInfo.name/version` 解析（§4.5）、
 > `working_current` 数值或 `"NC"`（§4.4.1）、插件级展示元数据 `manifest/get`（card/title/fields，header + fields 分页；§4.6）。
 > **行上限仍是 512 B，未改。** 文档中的 v1.6.x / v1.5.x 等字样仅指开发批次的历史说明，不是现存 release/tag。

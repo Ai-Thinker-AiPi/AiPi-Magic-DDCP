@@ -3,7 +3,7 @@
 > 想先跑通再读细节：先看 [plugin-quickstart.md](plugin-quickstart.md)（15 分钟），本文是**参考手册**。
 > 第三方插件的 `kind` 五品类逐项参数/验收要求：[ddcp-kind-parameter-requirements.md](ddcp-kind-parameter-requirements.md)。
 
-> 版本：v1.0.0 ｜ 2026-12-24 ｜ 适用对象：插件（从机）固件与应用开发者
+> 版本：v1.0.1-dev（未发布，基于 v1.0.0） ｜ 2026-12-24 ｜ 适用对象：插件（从机）固件与应用开发者
 > 设备端：AiPi-OS（MCP client） ｜ 插件端：MCP server（实现方）
 > 本文为独立实现契约，不含设备内部实现细节。
 
