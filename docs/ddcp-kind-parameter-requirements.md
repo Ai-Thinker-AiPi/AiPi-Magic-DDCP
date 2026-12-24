@@ -2,7 +2,8 @@
 
 > 版本基准：DDCP v1.6.3 ｜ 2026-12-24 ｜ 面向：第三方 DDCP 插件开发者、主机接入/验收人员
 > 上级规范：[ddcp-mcp.md](ddcp-mcp.md)（wire 协议） · [ddcp-plugin-guide.md](ddcp-plugin-guide.md)（插件实现）
-> 本文只定义 `tools/list` 的**五种能力品类 `kind`** 的参数与语义要求，不新增字段、错误码或方法。
+> 本文定义 `tools/list` 的**五种能力品类 `kind`**（4 类第三方远程能力 + 本地 `compute`）的参数与语义要求，
+> 并在 §7 补充它们与显示层 `manifest.get` 的边界；不新增字段、错误码或方法。
 > 若与上级规范冲突，以 `ddcp-mcp.md` 的 wire 规则为准。`docs/ddcp-mcp.md` §4.4.2 是 `kind` 枚举的唯一权威映射。
 
 ## 1. 效力与读法
@@ -28,16 +29,17 @@ DDCP 是主控与插件之间**唯一的会话协议**。第三方插件经 UART
 |---|---|
 | 会话 | 完整实现 `initialize` → `notifications/initialized`（不回应答）→ `tools/list`（按 `nextCursor` 回收齐）→ `tools/call`；`ping` 必须实现。`tools/list` 的 `kind` 在首页与所有后续页保持一致 |
 | 工具主键 | `name` = `"<plugin_id>.<cap_id>"`（各 0..255，如 `"3.2"`），`plugin_id` 必须与主控注册的插件号一致；`description` 必须非空、可打印、**≤23 字节**（UTF-8 解码后）且同插件内唯一 |
-| 元数据声明 | 第三方新插件**必须声明 `kind`**（见下节五选一）；同时必须按所属品类条款提供 `unit`/`min`/`max`/`desc`/`working_current`（该品类明确允许省略的多量纲例外除外），不得依赖“缺省未知”通过验收。`kind` 缺失或被置未知时，主控不会把它当作 `actuator`（未知就是未知） |
+| 元数据声明 | 第三方新插件**必须声明 `kind`**（见第 3 节；远程能力只能用 `sensor`/`actuator`/`interaction`/`control`，`compute` 见 §3.5）；同时必须按所属品类条款提供 `unit`/`min`/`max`/`desc`/`working_current`（该品类明确允许省略的多量纲例外除外），不得依赖“缺省未知”通过验收。`kind` 缺失或被置未知时，主控不会把它当作 `actuator`（未知就是未知） |
 | `unit` | UTF-8 可打印文本，**≤8 字节**；有物理单位时必须写正确单位（如 `"°C"`、`"%"`、`"mA"`、`"rpm"`、`"ms"`）；确实无量纲必须写 **`"unit":""` 且 `has_unit=1`**（已知无量纲）而不是省略；确实未知时才能省略（`has_unit=0`） |
-| `min` / `max` | 纯整数、各在 int16 的 −32768..32767 内；两个必须同时给出且 `min <= max`；数值域含端点。只给一个或 `min>max` 会被解析层置为“未知”。全 int16 范围也要显式写 −32768 与 32767 |
+| `min` / `max` | 纯整数、各在 int16 的 −32768..32767 内；两个必须同时给出且 `min <= max`；数值域含端点。只给一个时**缺的那个**未知；两个都给且 `min>max` 时**两个都未知**。全 int16 范围也要显式写 −32768 与 32767。语义按品类：`actuator`/`interaction`/`control` 是 `arguments.value` 合法域，`sensor` 是 `result.value` 读数范围（多量纲能力见 §3.1）；远程调用由插件自己校验，主控不统一做范围预检，越界应回 `-32002` |
 | `desc` | UTF-8 可打印、不含控制字符、**≤48 字节**；必须说明 `arguments.value` 的含义、编码/量纲与枚举值（例如“0=关，100=最亮”）。`desc` 是给人读的补充，不能替代可机读的 `manifest` 字段 |
-| `working_current` | **必须声明**（用于主控判断工作是否正常）：整数 `0..65535`，单位固定 **mA**，表示该能力正常工作时的标称/典型电流；若不检测电流，必须显式写精确字符串 **`"NC"`**（`has_working_current=1, working_current_nc=1`）。不得用 `0` 冒充 NC，也不得用省略冒充 NC；声明值只是声明，DDCP 不测量、不定阈值。`0` 是合法数值 mA |
+| `working_current` | **必须声明**（第三方品类验收要求）：整数 `0..65535`，单位固定 **mA**，表示该能力正常工作时的标称/典型电流；若不检测电流，必须显式写精确字符串 **`"NC"`**（`has_working_current=1, working_current_nc=1`）。不得用 `0` 冒充 NC，也不得用省略冒充 NC。声明值只供参考/展示；**DDCP 不测量电流、不定义阈值、不据此判故障**；当前主控可用于报告/详情展示（如“额定电流”），不能把它当成主控已做健康判定的承诺。`0` 是合法数值 mA |
 | `arguments.value` | 每次 `tools/call` 都必须带：有符号 int16（−32768..32767）。**缺省不是 0**；缺 `params.arguments.value` 或类型/范围错由主控/插件回 `-32602`，插件不得执行动作。`value=0` 只表示显式传了 0 |
 | 结果值 | 成功时 `result.value` 为 int16；或 `result.structuredContent.value`（设备兼容两者，`result.value` 优先）。`result.isError=true` 表示业务失败；协议层失败用 `error{code,message}`，标准码见 `ddcp-mcp.md` §4.3 |
 | 时限与幂等 | 收到请求后 **≤100 ms** 应答；设备超时后同 `id`、同参数重发 **1 次**。同 `id`+同参数的重发必须幂等（尤其有副作用的品类）；不得每收到一次就多执行一次动作 |
 | 帧 | 一条报文一行紧凑 JSON + `\n`，**≤512 字节**；UTF-8 无 BOM；总线上不得输出日志/调试文本；插件不得主动发请求；`notifications/event` 仅状态变化时发，**≤10 Hz** |
-| 错误码 | `-32601` 方法不存在、`-32602` 参数非法、`-32002` 输入超出该能力有效区间、`-32004` 该能力不支持此操作、`-32003` 暂时忙、`-32005` 插件内部故障。错误响应必须回显原请求 `id`；`-32603` 仅用于协议层内部错误，不用于业务拒绝 |
+| 错误码 | `-32601` 方法不存在、`-32602` 参数非法、`-32001` 业务拒绝、`-32002` 输入超出该能力有效区间、`-32004` 该能力不支持此操作、`-32003` 暂时忙（可稍后重试）、`-32005` 插件内部故障。错误响应必须回显原请求 `id`；`-32603` 仅用于协议层内部错误，不用于业务拒绝 |
+| 工具总量 | 当前参考实现和主控工具表上限为 **`AXK_DDCP_TOOLS_MAX` = 8 条工具**；`tools/list` 每页最多 8 条、一次枚举最多翻 8 页（`AXK_DDCP_TOOLS_PAGES_MAX`）、单行 ≤512 B。插件不得依赖主控接收超过其固定容量的工具条数 |
 
 > 长度均按 **UTF-8 解码后的字节数**算（不是 JSON 转义后的长度）；`unit`/`desc` 禁止裸控制字符
 > `0x00..0x1F`/`0x7F`。建议用 C99 指定初始化器声明 `axk_ddcp_plugin_cap_t`（见
@@ -57,7 +59,7 @@ DDCP 是主控与插件之间**唯一的会话协议**。第三方插件经 UART
 | `desc` | 必须说明读的是什么、如何解释；有 selector 时必须列出每个 `arguments.value` 的含义；同一能力多量纲时必须指向 manifest 字段或在该 `desc` 内给出可读映射 |
 | `working_current` | 该能力正常工作时的典型电流（mA），或 `"NC"`（不检测） |
 | `arguments.value` | int16，**必填**（协议要求）。单值 sensor 必须规定一个固定合法值（通常 `0`）并在 `desc` 写明；多值 selector 用索引/枚举，超范围回 `-32002`，不得把非法索引当 0。与 `tools/call` 一样，重试同 id/同参数必须返回同一语义的读数 |
-| `result.value` | int16 读数；若返回值是缩放后的整数（如 0.01 °C 的原始数），必须在 manifest 对应字段声明 `scale`（如 `0.01`），否则主机只能按整数原值显示。读数陈旧/不可用/超量程时用业务错误（`result.isError` 或 `-32003`/`-32005`/应用码）表达，不得回一个正常范围内的假数 |
+| `result.value` | int16 读数；若返回值是缩放后的整数（如 0.01 °C 的原始数），必须在 manifest 对应字段声明 `scale`（如 `0.01`），否则主机只能按整数原值显示。读数陈旧/不可用/超量程时用业务错误（`result.isError` 或 `-32005`/应用码）表达，不得回一个正常范围内的假数；临时忙可回 `-32003`（主机稍后重试） |
 | `notifications/event`（可选） | 仅状态变化时发送；`params.name="p.c"`，`value` 同该能力读数语义；≤10 Hz；主控轮询 `tools/call` 与事件二选一/并存由主机策略决定，不能要求主机必须订事件 |
 
 ### 3.2 `actuator`（执行器类）
@@ -92,9 +94,11 @@ DDCP 的 `kind` 枚举里**没有单独的 `switch` 值**。继电器、机械�
 | `result.value` | 执行后的实际/目标开关状态 `0/1`；同 id 同参数重试幂等（设目标状态，不做翻转） |
 | 多路开关 | 每路一个独立 `cap`（各自 `kind:"actuator"`, `min:0,max:1`），或把掩码作为 `kind:"control"`（如 `min:0,max:63`）；`switch` 不是独立 kind |
 
-> 若要在主机端显示为开关卡片，仍按 `ddcp-mcp.md` §4.6 提供 manifest（可用 `card`/`platform:"switch"`、
-> `options` 等 HA 词汇）；主机模板白名单是否实现 `switch` 卡由主控决定，未知时走 generic，不影响
-> `kind:"actuator"` 的协议语义。**`kind` 与 `manifest` 是两层：前者定义能力行为（本文），后者只做展示绑定。**
+> 若要在主机端显示为开关卡片：在 manifest header 写 **`card:"switch"`**（主机按 `manifest.card` 选模板；
+> 只写字段 `platform:"switch"` 不会选卡），字段 `platform:"switch"` 只作 HA 词表提示，`options:["关","开"]`
+> 按 raw 0/1 映射（见 §7）。主机模板白名单是否实现 `switch` 卡/写控件由主控版本决定；未支持时按主机
+> 实现降级（按本规范未知模板应走 generic，但具体主机版本可能有差异）。这不影响 `kind:"actuator"` 的
+> 协议语义。**`kind` 与 `manifest` 是两层：前者定义能力行为（本文），后者只做展示绑定。**
 
 ### 3.3 `interaction`（交互类）
 
@@ -109,7 +113,7 @@ DDCP 的 `kind` 枚举里**没有单独的 `switch` 值**。继电器、机械�
 | `working_current` | 必须为典型工作电流（mA）或 `"NC"` |
 | `arguments.value` | int16 且必须在 `min..max`；非法值 `-32002`。交互可能产生副作用：同 `id`+同值重试必须幂等（重复到达不得重复触发/叠音/叠灯），建议按目标状态或去重键实现 |
 | `result.value` | 成功时返回结果码/状态（int16），含义在 `desc` 说明；业务拒绝优先 `result.isError`/`-32001`，不支持的操作 `-32004`。`notifications/event` 仅变化时发且 ≤10 Hz |
-| manifest（若提供） | 适合绑定 enum/状态字段；`options` 的索引与原始值映射必须按 `ddcp-mcp.md` §4.6 与主机约定一致 |
+| manifest（若提供） | 适合绑定 enum/状态字段；`options` 的索引与原始值映射按 `ddcp-mcp.md` §4.6 的 v1.6.3 口径：raw value `n` → `options[n]`（0 起），越界/无 options 显示占位 `--`；见本文 §7 |
 
 ### 3.4 `control`（控制类）
 
@@ -152,10 +156,10 @@ DDCP 的 `kind` 枚举里**没有单独的 `switch` 值**。继电器、机械�
 ## 5. 示例（`tools/list` 工具项，省略 `nextCursor` 包装）
 
 ```json
-{"name":"2.1","description":"temp.read","kind":"sensor","unit":"°C","min":-40,"max":85,"working_current":20,"desc":"温度读数；value 固定 0，每 100ms 更新"}
-{"name":"2.2","description":"relay.set","kind":"actuator","unit":"","min":0,"max":1,"working_current":"NC","desc":"继电器：0=断，1=吸合；缺 value 不执行"}
-{"name":"2.3","description":"prompt.play","kind":"interaction","unit":"","min":0,"max":2,"working_current":35,"desc":"提示音：0=停，1=短鸣，2=长鸣；重复调用幂等"}
-{"name":"2.4","description":"motor.speed","kind":"control","unit":"rpm","min":-3000,"max":3000,"working_current":"NC","desc":"电机目标转速，0=停止；超范围回 -32002"}
+{"name":"2.1","description":"temp.read","kind":"sensor","unit":"°C","min":-40,"max":85,"working_current":20,"desc":"温度读数；value 固定 0，100ms 更新"}
+{"name":"2.2","description":"relay.set","kind":"actuator","unit":"","min":0,"max":1,"working_current":"NC","desc":"继电器：0=断，1=吸合；缺 value -32602"}
+{"name":"2.3","description":"prompt.play","kind":"interaction","unit":"","min":0,"max":2,"working_current":35,"desc":"提示音：0=停，1=短鸣，2=长鸣"}
+{"name":"2.4","description":"motor.speed","kind":"control","unit":"rpm","min":-3000,"max":3000,"working_current":"NC","desc":"电机目标转速；0=停止，越界 -32002"}
 ```
 
 说明：
@@ -181,3 +185,50 @@ DDCP 的 `kind` 枚举里**没有单独的 `switch` 值**。继电器、机械�
 - [ ] 同 `id`+同参数超时重试幂等；有副作用（actuator/interaction/control）不重复执行；100 ms 内应答。
 - [ ] 若提供 `manifest/get`：`card`/`fields` 只做展示绑定，`cap`/`arg` 指向真实存在的工具，格式/分页/长度满足 `ddcp-mcp.md` §4.6；不把 `desc` 当机器可读协议。
 - [ ] 通过 `docs/ddcp-mcp.md` 的 `tools/list` 分页读取全部工具（参考实现每页最多 8 条、单行 ≤512 B）；主控不依赖任何 DDCP 之外的通讯约定。
+
+## 7. 显示层补充：`kind` 不选卡，`manifest.get` 才是显示绑定（不属于 kind 语义）
+
+本节是给第三方的显示验收说明，**不是** `kind` 的新字段，也不改变 §3 的品类语义。`manifest/get`
+在 wire 协议层仍是可选方法（见 `ddcp-mcp.md` §4.6）；但没有 manifest / 解析失败 / 旧插件 `-32601`
+时，主机只能按 `tools/list` 元数据或 generic 显示，多量纲/缩放/枚举文字的显示会退化。
+
+### 7.1 卡片选择
+
+- 主机按 **`manifest.card`** 选择内置模板；`fields[].platform` / `device_class` 只作渲染提示，**单独写
+  `platform:"switch"` 不会得到开关卡**。要请求开关卡：`manifest.card="switch"`，字段 `platform:"switch"`；
+  如主机接受模板别名（不同版本可能以 `actuator` 等命名），以该主控版本的模板白名单为准。
+- 常见卡与 `card`：
+  - 只读测量/状态：`card:"sensor"`，字段 `platform:"sensor"`（多量纲按字段分别给 `unit_of_measurement`/`device_class`/`scale`）；
+  - 开关/继电器：`card:"switch"`，字段 `platform:"switch"`，`options:["关","开"]`（raw 0/1，见 §7.2）；
+  - 二态/枚举状态：`card:"binary_sensor"`（或主控支持的 `occupancy` 别名），字段 `platform:"binary_sensor"` / `device_class:"occupancy"`；`options` 按 §7.2；
+  - 未知 card 或主机尚未实现该模板：按主控行为降级。**DDCP 规范约定未知/不支持的模板应走 generic**，但不同主控版本可能将其落到只读数值模板；第三方不要假设某 card 一定已有图形化模板或写控件，接入前按目标主控版本核对。
+- `interaction` / `control` 在当前主机文档中没有专用卡型或写控件；它们仍可用 `tools/call` 正常调用，显示可能为只读数值模板或 generic。`compute` 不走 DDCP 远程，不涉及卡片。
+
+### 7.2 显示字段与 `options` 映射（v1.6.3 口径）
+
+- `manifest.fields[]` 必带 `key`、`cap`、`arg`（见 `ddcp-mcp.md` §4.6.2）；显示相关可选字段：
+  `name`（label，缺省 key）、`platform`、`device_class`、`unit_of_measurement`（每字段独立，≤8 B）、
+  `state_class`、`suggested_display_precision`（0..9）、`scale`（十进制 token，缺省 1）、`summary`（缺省 true）、
+  `options`（≤4 项×≤8 B）。
+- **`options` 原始值映射**：当字段声明了 `options`（枚举/状态/开关）时，`tools/call` 返回的 int16
+  **raw 值按 0 起始索引**取 `options[raw]` 作为显示文字（`raw=0` → 第一个选项，`raw=1` → 第二个……）；
+  `raw` 为负、≥`options_count` 或 `options` 为空/未声明时，主控显示占位 **`--`**（不要显示裸数字当文本，
+  不得越界读取）。主机若提供写控件，写回值同样使用该 raw 索引（`options[n]` ↔ value `n`）。
+- `scale` 只作用于数值显示：物理值 = `raw` × `scale`（十进制 token 原样字符串，主机按定点/十进制处理，
+  **不要转 float 再比较精确值**）；`suggested_display_precision` 决定显示小数位；`unit_of_measurement`
+  紧跟数值显示。无 manifest 的 generic 回退无法应用 `scale`/precision/options，因此**有缩放/枚举/多量纲
+  的插件必须提供 manifest，否则主控按 int16 原值显示不保证正确**。
+- `summary` 缺省 true（上卡面）；`summary:false` 只进详情。当前主控模板按 `summary:true` 的前 2 个
+  字段上卡面（按 manifest 声明顺序），其余字段进详情；要保证关键字段上卡面，把它们排前并保持
+  `summary` 非 false。
+- `manifest` 是**展示绑定**，不是第二个能力定义：`cap`/`arg` 必须指向真实 `tools/list` 工具且与
+  调用语义一致；`kind`/`unit`/`min`/`max`/`desc` 仍以 §2–§3 为准。`manifest` 在协议层可不提供；
+  需要进行显示验收时按 `ddcp-mcp.md` §4.6 提供完整合法页（≤8 字段，header + fields，≤512 B/行）。
+
+### 7.3 写值边界（尚未由 DDCP v1.6.3 定义独立字段）
+
+`manifest` 的 `cap`/`arg`/`scale`/`options` 在 v1.6.3 定义的是**读取展示绑定**；`tools/call` 的目标
+值语义仍由能力自身定义（actuator/control 必须是目标状态设置，不能做成翻转）。当前 DDCP 规范没有
+单独的“写回字段/写回方法”，主机是否以及如何用 manifest 字段生成写控件由主控模板实现决定；第三方
+不要把“提供 manifest”当作主机一定提供写控件的承诺，需按目标主控版本的 `actuator`/`switch` 模板
+能力确认。

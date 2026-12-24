@@ -391,6 +391,10 @@ for (;;) {
   `generic`），主机维护 `HA platform → 渲染器` 静态注册表，未知模板用 generic。
 - 主机应把 `platform="enum"` 或带 `options` 的字段按枚举文本显示（不拼单位）；`device_class` 决定图标/允许单位；
   多个字段可共用同一 `cap`、不同 `arg`（AHT20 的 T/H/S 共用 cap=1）。
+- **`options` 原始值映射（v1.6.3 口径）**：字段声明 `options`（`options_count>0`）时，`tools/call` 的
+  int16 `raw` 值按 **0 起始索引**取 `options[raw]` 显示（`raw=0` → 第一个选项）；`raw<0`、
+  `raw>=options_count` 或无 options 时显示占位 `--`，不得把裸数字当文本、不能越界读取。主机如提供
+  写控件，写回值也使用同一 raw 索引（`options[n]` ↔ value `n`）；没有 `options` 的数值字段不套枚举映射。
 
 #### 4.6.3 C API / 两个后端
 
