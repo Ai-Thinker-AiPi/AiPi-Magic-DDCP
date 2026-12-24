@@ -75,6 +75,27 @@ DDCP 是主控与插件之间**唯一的会话协议**。第三方插件经 UART
 | `result.value` | 成功时返回执行后的实际/目标状态（同一量纲的 int16）；`result.isError` 用于业务失败。状态事件（若实现）用 `notifications/event` 且 ≤10 Hz |
 | manifest（若提供） | 展示字段的 `cap`/`arg` 必须指向可调用的该 actuator 工具；`platform`/`options` 等展示绑定不得改变 `kind`/`min`/`max` 语义 |
 
+#### 3.2.1 开关 / 继电器（switch / relay）专项
+
+DDCP 的 `kind` 枚举里**没有单独的 `switch` 值**。继电器、机械开关、灯开关、单路通断等一律声明
+`kind:"actuator"`；`switch` 只是 Home Assistant 的**展示层** platform 词汇（`manifest/get` 的
+`card`/`field.platform`，见 `ddcp-mcp.md` §4.6），不是 `kind`。
+
+| 参数 | 单路开关/继电器要求 |
+|---|---|
+| `kind` | `"actuator"`（1） |
+| `unit` | `""` 且 `has_unit=1`（已知无量纲） |
+| `min` / `max` | `0` / `1`（两项都给；0=断/关，1=吸合/开） |
+| `desc` | 必须写明 0/1 对应“断开/关闭”还是“吸合/打开”；示例：`0=断，1=吸合；缺 value 不执行` |
+| `working_current` | 典型工作电流（mA），或 `"NC"`（不检测）。例如继电器线圈典型值 20 mA → `"working_current":20`；不测电流才写 `"NC"` |
+| `arguments.value` | 必填 int16；只接受 `0` 或 `1`；缺参 `-32602`，其它值 `-32002` 且不改输出 |
+| `result.value` | 执行后的实际/目标开关状态 `0/1`；同 id 同参数重试幂等（设目标状态，不做翻转） |
+| 多路开关 | 每路一个独立 `cap`（各自 `kind:"actuator"`, `min:0,max:1`），或把掩码作为 `kind:"control"`（如 `min:0,max:63`）；`switch` 不是独立 kind |
+
+> 若要在主机端显示为开关卡片，仍按 `ddcp-mcp.md` §4.6 提供 manifest（可用 `card`/`platform:"switch"`、
+> `options` 等 HA 词汇）；主机模板白名单是否实现 `switch` 卡由主控决定，未知时走 generic，不影响
+> `kind:"actuator"` 的协议语义。**`kind` 与 `manifest` 是两层：前者定义能力行为（本文），后者只做展示绑定。**
+
 ### 3.3 `interaction`（交互类）
 
 **定义**：交互触发/反馈类能力（语音、灯语、界面交互、一次性提示等），不是连续测量值，也不是通用执行器。
@@ -153,6 +174,7 @@ DDCP 是主控与插件之间**唯一的会话协议**。第三方插件经 UART
 
 - [ ] 完整 DDCP 会话：`initialize`（含 `protocolVersion`/`capabilities`/`serverInfo`）、`notifications/initialized`、`tools/list`（含 `nextCursor` 翻页）、`tools/call`、`ping`；总线上无日志。
 - [ ] 每个能力都显式声明五类 `kind` 之一（不是未知、不是省略）；`compute` 不作为第三方远程能力。
+- [ ] 继电器/开关类按 `kind:"actuator"`、`unit:""`、`min:0,max:1` 声明，`desc` 写明 0=断/1=合，缺 `value` 回 `-32602`、越界回 `-32002` 且不改输出。
 - [ ] 每个能力按品类给出 `unit`（含 `""` 已知无量纲）、`min`/`max`（两项且合法）、`desc`（≤48 B）与
   `working_current`（数值 mA 或 `"NC"`）；数值 0 未被当作未知。
 - [ ] 所有 `tools/call` 都带 `arguments.value`（int16）；缺失/越界分别按 `-32602`/`-32002` 处理，非法输入不改状态。
