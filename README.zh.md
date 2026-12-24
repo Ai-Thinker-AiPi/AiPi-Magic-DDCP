@@ -54,7 +54,7 @@ src/axk_ddcp_plugin.c                插件参考实现
 plugin/example_light/main.c          两条能力的示例插件（stdio 回环）
 docs/ddcp-mcp.md                     协议规范
 docs/ddcp-plugin-guide.md            插件端实现规范（交第三方团队）
-docs/manifest-examples.md            v1.6.3 插件展示 manifest 示例（AHT20 / Power）
+docs/manifest-examples.md            插件展示 manifest 示例（AHT20 / Power）
 docs/ddcp-kind-parameter-requirements.md  第三方插件能力 kind 五品类参数要求
 tools/plugin_sim.py                  PC 侧从机模拟器（含故障注入）
 tests/test_ddcp.c                    报文层回归

@@ -58,7 +58,7 @@ src/axk_ddcp_plugin.c                plugin reference implementation
 plugin/example_light/main.c          two-capability example plugin (stdio loopback)
 docs/ddcp-mcp.md                     protocol specification
 docs/ddcp-plugin-guide.md            plugin implementation guide (for third-party teams)
-docs/manifest-examples.md            v1.6.3 plugin presentation manifest examples (AHT20 / Power)
+docs/manifest-examples.md            plugin presentation manifest examples (AHT20 / Power)
 docs/ddcp-kind-parameter-requirements.md  third-party capability kind parameter requirements
 tools/plugin_sim.py                  PC-side plugin simulator (fault injection included)
 tests/test_ddcp.c                    message-layer regression

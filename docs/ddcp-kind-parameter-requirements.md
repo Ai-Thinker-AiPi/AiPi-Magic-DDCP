@@ -1,6 +1,6 @@
 # DDCP 第三方插件品类（kind）参数要求
 
-> 版本基准：DDCP v1.6.3 ｜ 2026-12-24 ｜ 面向：第三方 DDCP 插件开发者、主机接入/验收人员
+> 版本基准：DDCP v1.0.0 ｜ 2026-12-24 ｜ 面向：第三方 DDCP 插件开发者、主机接入/验收人员
 > 上级规范：[ddcp-mcp.md](ddcp-mcp.md)（wire 协议） · [ddcp-plugin-guide.md](ddcp-plugin-guide.md)（插件实现）
 > 本文定义 `tools/list` 的**五种能力品类 `kind`**（4 类第三方远程能力 + 本地 `compute`）的参数与语义要求，
 > 并在 §7 补充它们与显示层 `manifest.get` 的边界；不新增字段、错误码或方法。

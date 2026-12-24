@@ -1,4 +1,4 @@
-# 插件级展示 manifest 示例（v1.6.3）
+# 插件级展示 manifest 示例（v1.0.0）
 
 本文是 [`ddcp-mcp.md`](ddcp-mcp.md) §4.6 的配套示例：`manifest/get` 的 wire JSON 与
 `axk_ddcp_manifest_t` 声明。`card` / `platform` / `device_class` / `unit_of_measurement`

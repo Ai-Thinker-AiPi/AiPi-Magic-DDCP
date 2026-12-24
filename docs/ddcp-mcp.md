@@ -1,10 +1,9 @@
 # DDCP 报文规范（沿用 MCP）
 
-> 状态：**v1.6.3（2026-12-17）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
-> v1.6 新增：`tools/list` 工具项可选元数据（§4.4）、`serverInfo.name/version` 解析（§4.5）、`tools/list` 的 `cursor`/`nextCursor` 分页（§4.4.3）。**行上限仍是 512 B，未改。**
-> v1.6.1 新增：工具项可选 `working_current`（正常工作电流，mA，0..65535；§4.4.1）。行上限仍 512 B。
-> v1.6.2 新增：`working_current` 值 `"NC"` = 不检测状态（与未知/0 mA 区分；§4.4.1）。行上限仍 512 B。
-> v1.6.3 新增：插件级展示元数据 `manifest/get`（card/title/fields 声明，header + fields 分页；§4.6）。行上限仍 512 B，旧插件无需改动。
+> 状态：**v1.0.0（2026-12-24）** ｜ 基于 v1 定稿（2026-12-10）｜ 取代 2026-12-03 的 `SOF|type|len|payload|crc|EOF` 私有帧
+> 本版基线包含：`tools/list` 工具项可选元数据与 `nextCursor` 分页（§4.4）、`serverInfo.name/version` 解析（§4.5）、
+> `working_current` 数值或 `"NC"`（§4.4.1）、插件级展示元数据 `manifest/get`（card/title/fields，header + fields 分页；§4.6）。
+> **行上限仍是 512 B，未改。** 文档中的 v1.6.x / v1.5.x 等字样仅指开发批次的历史说明，不是现存 release/tag。
 > 实现：`include/axk/comm/axk_ddcp.h` · `src/axk_ddcp.c` · 用例 `tests/test_ddcp.c`
 > **插件端实现规范**：[ddcp-plugin-guide.md](ddcp-plugin-guide.md)（独立可读，不含设备内部细节，含参考实现与自测清单）
 
