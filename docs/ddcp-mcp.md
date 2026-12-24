@@ -239,6 +239,7 @@ C 侧完整声明见 `plugin/example_light/main.c` 的 `light.on`：`kind=AXK_DD
 | `compute` | `AXK_DDCP_TOOL_KIND_COMPUTE` | 4 | compute = 4 |
 
 `axk_ddcp_tool_kind_name(kind)` 可取回字符串名（越界/未知返回 NULL）。未知（`has_kind=0`/0xFF）**不得**当成 actuator。
+第三方插件五个品类各自的必填参数与验收要求见 [ddcp-kind-parameter-requirements.md](ddcp-kind-parameter-requirements.md)（v1.6.3 文档，不新增 wire 字段）。
 
 #### 4.4.3 分页：`params.cursor` → `result.nextCursor`
 
